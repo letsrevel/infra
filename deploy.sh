@@ -85,12 +85,28 @@ env_decode() {
 # CANARY_PASSWORD, ...), so each value must reach the shell exactly as Compose
 # would read it: a value setup.sh escaped ("p\$ss") decoded to p$ss (#56), and
 # an inline comment or trailing whitespace dropped rather than passed through.
+# As in Compose and deploy-rollout.sh, an image tag set in the shell wins over .env.
+# Record that before the loop: a duplicate key in .env must still take the last value.
+shell_revel_tag="${REVEL_TAG+set}" shell_revel_frontend_tag="${REVEL_FRONTEND_TAG+set}"
+# Each line is read in the forms Compose accepts (and setup.sh / image-diff.sh read):
+# leading space, an `export ` prefix and spaces around `=`. A skipped form would let an
+# earlier duplicate win here, while Compose and deploy-rollout.sh take the last value.
 while IFS= read -r line; do
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    line="${line#"${line%%[![:space:]]*}"}"
+    if [[ "$line" =~ ^export[[:space:]]+ ]]; then
+        line="${line#export}"
+        line="${line#"${line%%[![:space:]]*}"}"
+    fi
     [[ "$line" == *=* ]] || continue
     key="${line%%=*}"
+    key="${key%"${key##*[![:space:]]}"}"
     [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-    value="$(env_decode "${line#*=}")"
+    [ "$key" = REVEL_TAG ] && [ -n "$shell_revel_tag" ] && continue
+    [ "$key" = REVEL_FRONTEND_TAG ] && [ -n "$shell_revel_frontend_tag" ] && continue
+    raw="${line#*=}"
+    raw="${raw#"${raw%%[![:space:]]*}"}" # a space after = must not hide the quotes from env_decode
+    value="$(env_decode "$raw")"
     export "$key=$value"
 done < .env
 
@@ -166,14 +182,30 @@ case $COMMAND in
         ;;
 
     update)
-        echo -e "${YELLOW}Updating services...${NC}"
+        # Optional argument: a backend image tag (for example 3.2.0, or latest).
+        # Without it, REVEL_TAG from .env is used (default latest), as before.
+        TAG=${2:-}
+        resolve_images  # .env is loaded now: pick up REVEL_TAG from it
         # Snapshot image IDs across the pull so we only announce a component
         # whose image actually changed. `docker compose up -d` already recreates
         # just the containers whose image/spec moved, so recreation needs no
-        # gating here — only the Discord notifications below do.
+        # gating here — only the Discord notifications below do. Take the old
+        # snapshot before a tag switch, from the ref the services use now, so a
+        # switch to a tag that is already local is still announced.
         OLD_BACKEND_IMAGE_ID=$(image_id "$IMAGE_BACKEND")
         OLD_FRONTEND_IMAGE_ID=$(image_id "$IMAGE_FRONTEND")
+        if [ -n "$TAG" ]; then
+            use_backend_tag "$TAG" || exit 1
+        fi
+        check_images || exit 1
+        echo -e "${YELLOW}Updating services (backend image: ${IMAGE_BACKEND})...${NC}"
+        [ -n "$TAG" ] || pin_notice
         docker compose pull
+        # The pull succeeded, so the tag exists: keep it in .env for later compose commands.
+        if [ -n "$TAG" ]; then
+            save_backend_tag "$TAG"
+            echo -e "${GREEN}✓ Saved REVEL_TAG=${TAG} in .env${NC}"
+        fi
         NEW_BACKEND_IMAGE_ID=$(image_id "$IMAGE_BACKEND")
         NEW_FRONTEND_IMAGE_ID=$(image_id "$IMAGE_FRONTEND")
         docker compose up -d
@@ -223,7 +255,7 @@ case $COMMAND in
         ;;
 
     *)
-        echo "Usage: $0 {up|down|restart|logs|ps|pull|update|backup}"
+        echo "Usage: $0 {up|down|restart|logs|ps|pull|update [tag]|backup}"
         echo ""
         echo "Commands:"
         echo "  up       - Start all services"
@@ -232,7 +264,9 @@ case $COMMAND in
         echo "  logs     - View logs (optionally specify service name)"
         echo "  ps       - List running services"
         echo "  pull     - Pull latest Docker images"
-        echo "  update   - Pull and restart services"
+        echo "  update   - Pull and restart services. Optional tag pins the backend"
+        echo "             image and is saved in .env as REVEL_TAG: '$0 update 3.2.0'"
+        echo "             ('$0 update latest' follows latest again)"
         echo "  backup   - Create database backup"
         exit 1
         ;;
