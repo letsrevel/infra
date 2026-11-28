@@ -104,8 +104,8 @@ use_backend_tag() {
 # across its prompts. rotate.py only calls `roll`, which never takes this lock.
 lock_rotation() {
     if ! command -v flock >/dev/null 2>&1; then
-        echo "Warning: flock not found, so this deploy cannot check for a running rotation. Do not run rotate.py until it ends." >&2
-        return 0
+        echo "flock not found (util-linux), so the tagged deploy cannot check for a running rotation: it stops. Install flock, or set REVEL_TAG in .env by hand and deploy without a tag." >&2
+        return 1
     fi
     if ! { mkdir -p rotation && (umask 077 && : >>rotation/state.lock) && exec 9>>rotation/state.lock; } 2>/dev/null; then
         echo "Cannot open rotation/state.lock for writing (check its owner and mode): the tagged deploy stops." >&2
