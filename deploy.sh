@@ -88,14 +88,25 @@ env_decode() {
 # As in Compose and deploy-rollout.sh, an image tag set in the shell wins over .env.
 # Record that before the loop: a duplicate key in .env must still take the last value.
 shell_revel_tag="${REVEL_TAG+set}" shell_revel_frontend_tag="${REVEL_FRONTEND_TAG+set}"
+# Each line is read in the forms Compose accepts (and setup.sh / image-diff.sh read):
+# leading space, an `export ` prefix and spaces around `=`. A skipped form would let an
+# earlier duplicate win here, while Compose and deploy-rollout.sh take the last value.
 while IFS= read -r line; do
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    line="${line#"${line%%[![:space:]]*}"}"
+    if [[ "$line" =~ ^export[[:space:]]+ ]]; then
+        line="${line#export}"
+        line="${line#"${line%%[![:space:]]*}"}"
+    fi
     [[ "$line" == *=* ]] || continue
     key="${line%%=*}"
+    key="${key%"${key##*[![:space:]]}"}"
     [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     [ "$key" = REVEL_TAG ] && [ -n "$shell_revel_tag" ] && continue
     [ "$key" = REVEL_FRONTEND_TAG ] && [ -n "$shell_revel_frontend_tag" ] && continue
-    value="$(env_decode "${line#*=}")"
+    raw="${line#*=}"
+    raw="${raw#"${raw%%[![:space:]]*}"}" # a space after = must not hide the quotes from env_decode
+    value="$(env_decode "$raw")"
     export "$key=$value"
 done < .env
 
