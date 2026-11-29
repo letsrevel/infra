@@ -175,7 +175,7 @@ services:
   # it after the rollout. Tasks are idempotent and a SUCCEEDED task never runs again,
   # so an extra run is safe. Nothing runs unless FEATURE_POST_DEPLOY_TASKS=True.
   post_deploy:
-    image: ghcr.io/letsrevel/revel:latest
+    image: ghcr.io/letsrevel/revel:${REVEL_TAG:-latest}
     restart: "no"
     logging:
       driver: "json-file"
