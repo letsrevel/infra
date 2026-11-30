@@ -5,7 +5,8 @@
 # no dynamic Cloudflare module. If Cloudflare adds a range we don't trust,
 # requests arriving from it bypass {client_ip} resolution and get logged /
 # throttled as the edge IP. If they remove a range, we trust IPs no longer
-# theirs. Either way: update the Caddyfile and deploy.
+# theirs. Either way: update the Caddyfile and deploy. FIREWALL.md builds the
+# firewall's port 443 rule from the same Caddyfile line: update the firewall too.
 name: Cloudflare IP drift
 
 on:
@@ -63,6 +64,7 @@ jobs:
             echo '```'
             echo "${removed:-none}"
             echo '```'
+            echo "If the Hetzner Cloud firewall (FIREWALL.md) is in place, update its port 443 rule too."
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
           # One open drift issue at a time — if it already exists, don't spam.
@@ -85,7 +87,9 @@ jobs:
             '```' \
             "${removed:-none}" \
             '```' \
-            "**Fix:** update the \`trusted_proxies static\` line in the \`Caddyfile\` to the published list, then deploy (\`./deploy.sh update\` — it reloads Caddy)." \
+            "**Fix:** update the \`trusted_proxies static\` line in the \`Caddyfile\` (and \`Caddyfile.cloudflare\`) to the published list, then deploy (\`./deploy.sh update\` — it reloads Caddy)." \
+            "" \
+            "**Firewall:** if the Hetzner Cloud firewall from \`FIREWALL.md\` is in place, also replace its port 443 rule with the same ranges (see \"Keep it in sync\" in \`FIREWALL.md\`). A range that the firewall does not admit times out." \
             "" \
             "_Opened automatically by the \`cloudflare-ip-drift\` workflow._")
           gh issue create \
