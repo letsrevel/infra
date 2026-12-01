@@ -176,6 +176,35 @@ groups:
           description: "Redis returned {{ $value }} OOM errors in the last 10m — it is at maxmemory with nothing left to evict. Celery task publishes and cache writes are failing. Raise REDIS_MAXMEMORY / the redis memory limit immediately."
 
       # ========================================================================
+      # Webhook Delivery Worker (infra#100)
+      # ========================================================================
+      # Celery workers are not scraped, so there is no `up` series for
+      # celery_webhooks. Both rules read the length of the `webhooks` Celery list
+      # from redis_exporter (redis_key_size, REDIS_EXPORTER_CHECK_SINGLE_KEYS).
+      # Worker down is detected as "queue not draining". An idle dead worker with
+      # an empty queue does not alert; the next delivery then fills the queue and does.
+
+      # Webhooks queue backlog
+      - alert: WebhooksQueueBacklog
+        expr: redis_key_size{key="webhooks"} > 500
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Webhooks queue backlog: {{ $value }} tasks"
+          description: "The webhooks queue has held more than 500 tasks for 10 minutes. Deliveries are slow or a destination is failing. Check `docker compose logs celery_webhooks` and `docker compose ps celery_webhooks`."
+
+      # Webhooks worker stalled (down or hung)
+      - alert: WebhooksWorkerStalled
+        expr: min_over_time(redis_key_size{key="webhooks"}[10m]) > 0 and delta(redis_key_size{key="webhooks"}[10m]) >= 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Webhooks worker is not draining the queue"
+          description: "The webhooks queue was never empty in the last 10 minutes and did not shrink. The celery_webhooks worker is probably down or hung. Run `docker compose ps celery_webhooks` and `docker compose logs --tail 100 celery_webhooks`."
+
+      # ========================================================================
       # Observability Stack Alerts
       # ========================================================================
 

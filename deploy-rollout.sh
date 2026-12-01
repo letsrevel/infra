@@ -65,7 +65,7 @@ migrate() {
     fi
 
     echo -e "${YELLOW}Stopping services...${NC}"
-    docker compose down web frontend celery_default
+    docker compose down web frontend celery_default celery_webhooks
 
     echo -e "${YELLOW}Starting services with new config...${NC}"
     docker compose up -d
@@ -102,7 +102,7 @@ deploy() {
     old_frontend=$(image_id "$IMAGE_FRONTEND")
 
     echo -e "${YELLOW}Pulling images...${NC}"
-    docker compose pull web frontend celery_default beat telegram
+    docker compose pull web frontend celery_default celery_webhooks beat telegram
     # The pull succeeded, so the tag exists: keep it in .env for later compose commands.
     if [ -n "$tag" ]; then
         save_backend_tag "$tag"
@@ -117,7 +117,7 @@ deploy() {
     [ "$old_frontend" != "$new_frontend" ] && frontend_changed=1
     # A container that still runs an older image than the local tag is also rolled
     # (an earlier deploy or a manual pull moved the tag but did not finish).
-    component_behind "$IMAGE_BACKEND" web celery_default beat telegram && backend_changed=1
+    component_behind "$IMAGE_BACKEND" web celery_default celery_webhooks beat telegram && backend_changed=1
     component_behind "$IMAGE_FRONTEND" frontend && frontend_changed=1
 
     if [ "$backend_changed" -eq 0 ] && [ "$frontend_changed" -eq 0 ]; then
@@ -125,7 +125,7 @@ deploy() {
         return 0
     fi
 
-    # Backend image backs web, celery_default, beat and telegram — gate them all
+    # Backend image backs web, celery_default, celery_webhooks, beat and telegram — gate them all
     # on the single backend-image check.
     if [ "$backend_changed" -eq 1 ]; then
         echo -e "${YELLOW}Rolling out web...${NC}"
@@ -133,6 +133,9 @@ deploy() {
 
         echo -e "${YELLOW}Rolling out celery_default...${NC}"
         docker rollout -t 120 celery_default
+
+        echo -e "${YELLOW}Rolling out celery_webhooks...${NC}"
+        docker rollout -t 120 celery_webhooks
 
         echo -e "${YELLOW}Restarting beat (cannot run two instances)...${NC}"
         docker compose up -d --no-deps --force-recreate beat
@@ -153,7 +156,7 @@ deploy() {
             echo -e "${RED}WARNING: post-deploy tasks need attention (see the status above).${NC}"
         fi
     else
-        echo -e "${GREEN}Backend image unchanged — skipping web/celery_default/beat/telegram.${NC}"
+        echo -e "${GREEN}Backend image unchanged — skipping web/celery_default/celery_webhooks/beat/telegram.${NC}"
     fi
 
     if [ "$frontend_changed" -eq 1 ]; then
@@ -183,7 +186,7 @@ deploy() {
 # services outside the active compose profiles are skipped. Refuses a service whose running container uses an
 # older image than the local tag. Never `up -d` the whole stack.
 roll() {
-    local order=(web celery_default beat telegram frontend) requested=("$@") svcs=() svc active
+    local order=(web celery_default celery_webhooks beat telegram frontend) requested=("$@") svcs=() svc active
     [ "${#requested[@]}" -eq 0 ] && requested=("${order[@]}")
 
     # Known app services first, in deploy order, then anything else as given.
@@ -217,7 +220,7 @@ roll() {
         # docker-rollout replaces the stopped replica of a mixed set and leaves the running one on its old
         # environment, so a rotation would look rolled while a replica still holds the old values.
         case "$svc" in
-            web | celery_default | frontend)
+            web | celery_default | celery_webhooks | frontend)
                 running=$(docker compose ps -q "$svc") || { echo -e "${RED}docker compose ps failed for $svc${NC}" >&2; return 1; }
                 if [ -n "$running" ] && [ "$(wc -w <<<"$running")" -ne "$(wc -w <<<"$cids")" ]; then
                     echo -e "${RED}$svc has running and stopped replicas: roll would leave a running replica on the old .env. Remove the stopped container ('docker compose ps -a', then 'docker rm <id>') and re-run roll.${NC}" >&2
@@ -256,7 +259,7 @@ roll() {
             continue
         fi
         case "$svc" in
-            web | celery_default | frontend)
+            web | celery_default | celery_webhooks | frontend)
                 echo -e "${YELLOW}Rolling out $svc...${NC}"
                 docker rollout -t 120 "$svc"
                 ;;

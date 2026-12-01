@@ -1,0 +1,65 @@
+# Run: docker run --rm -v "$PWD/observability:/o" --entrypoint promtool prom/prometheus:v2.53.0 \
+#   test rules /o/alerts-tests/webhooks.test.yml
+# Lives outside observability/alerts/ so Prometheus (rule_files: alerts/*.yml) never loads it.
+rule_files:
+  - ../alerts/infrastructure.yml
+
+evaluation_interval: 30s
+
+tests:
+  # Backlog above 500 for more than 10 minutes fires; below it does not.
+  - interval: 1m
+    input_series:
+      - series: 'redis_key_size{db="db0",key="webhooks"}'
+        values: '0x5 600x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: WebhooksQueueBacklog
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: WebhooksQueueBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              db: db0
+              key: webhooks
+            exp_annotations:
+              summary: "Webhooks queue backlog: 600 tasks"
+              description: "The webhooks queue has held more than 500 tasks for 10 minutes. Deliveries are slow or a destination is failing. Check `docker compose logs celery_webhooks` and `docker compose ps celery_webhooks`."
+
+  # Small constant queue that never drains: worker stalled.
+  - interval: 1m
+    input_series:
+      - series: 'redis_key_size{db="db0",key="webhooks"}'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: WebhooksWorkerStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              db: db0
+              key: webhooks
+            exp_annotations:
+              summary: "Webhooks worker is not draining the queue"
+              description: "The webhooks queue was never empty in the last 10 minutes and did not shrink. The celery_webhooks worker is probably down or hung. Run `docker compose ps celery_webhooks` and `docker compose logs --tail 100 celery_webhooks`."
+
+  # A healthy worker: the queue reaches 0 regularly, so no stalled alert.
+  - interval: 1m
+    input_series:
+      - series: 'redis_key_size{db="db0",key="webhooks"}'
+        values: '5 0 3 0 8 2 0 4 0 6 0 3 0 9 0 2 0 5 0 3 0 4 0 2 0 7 0 3 0 1 0 2 0 3 0 4 0'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: WebhooksWorkerStalled
+        exp_alerts: []
+
+  # A shrinking (draining) backlog does not count as stalled.
+  - interval: 1m
+    input_series:
+      - series: 'redis_key_size{db="db0",key="webhooks"}'
+        values: '400 390 380 370 360 350 340 330 320 310 300 290 280 270 260 250 240 230 220 210 200 190 180 170 160 150 140 130 120 110 100'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: WebhooksWorkerStalled
+        exp_alerts: []

@@ -107,6 +107,13 @@ This reduces notification spam by bundling related alerts.
 - **LokiDown** - Log aggregation service down
 - **TempoDown** - Tracing service down
 - **PrometheusStorageLow** - Prometheus storage above 85%
+- **WebhooksQueueBacklog** - More than 500 tasks in the `webhooks` queue for 10 minutes
+- **WebhooksWorkerStalled** - The `webhooks` queue was never empty and did not shrink for 10 minutes (the `celery_webhooks` worker is down or hung)
+
+> The two webhook alerts read `redis_key_size{key="webhooks"}`. `redis-exporter` exports it
+> through `REDIS_EXPORTER_CHECK_SINGLE_KEYS`. Celery workers are not scraped, so a worker that
+> is down is detected by the queue that does not drain. An idle dead worker with an empty queue
+> does not alert. Rule tests: `observability/alerts-tests/` (`promtool test rules`).
 
 ### Application Alerts (`alerts/application.yml`)
 

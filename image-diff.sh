@@ -7,7 +7,7 @@
 # backend (and vice-versa). Cheap to avoid, so we avoid it.
 #
 # The two application images each back several compose services:
-#   IMAGE_BACKEND  -> web, celery_default, beat, telegram, flower
+#   IMAGE_BACKEND  -> web, celery_default, celery_webhooks, beat, telegram, flower
 #   IMAGE_FRONTEND -> frontend
 # so a single backend-image check gates every backend service at once.
 #
