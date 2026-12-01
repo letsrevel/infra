@@ -7,7 +7,7 @@ services:
     # Pinned: caddy sits in the request path, and `latest` meant a routine
     # `docker compose pull` could jump it a major version mid-deploy. Bump
     # deliberately, in its own window — never alongside an app release.
-    image: caddy:2.11.4
+    image: caddy:2.11.9
     container_name: revel_caddy
     restart: always
     ports:
@@ -292,7 +292,7 @@ services:
   # ============================================================================
 
   revel_postgres:
-    image: postgis/postgis:17-3.5
+    image: postgis/postgis:17-3.7
     restart: always
     container_name: revel_postgres
     logging:
@@ -418,7 +418,7 @@ services:
           cpus: '1.0'
 
   redis-exporter:
-    image: oliver006/redis_exporter:latest
+    image: oliver006/redis_exporter:v1.99.0
     profiles: ["observability"]
     container_name: revel_redis_exporter
     restart: always
@@ -609,7 +609,7 @@ services:
           cpus: '0.5'
 
   blackbox-exporter:
-    image: prom/blackbox-exporter:latest
+    image: prom/blackbox-exporter:v0.29.1
     profiles: ["observability"]
     container_name: revel_blackbox_exporter
     restart: always
@@ -719,7 +719,7 @@ services:
           cpus: '2.0'
 
   alloy:
-    image: grafana/alloy:latest
+    image: grafana/alloy:v1.22.0
     profiles: ["observability"]
     container_name: revel_alloy
     restart: always
@@ -816,7 +816,7 @@ services:
   # ============================================================================
 
   clamav:
-    image: clamav/clamav:latest
+    image: clamav/clamav:1.5.5
     profiles: ["antivirus"]
     container_name: revel_clamav
     restart: always
