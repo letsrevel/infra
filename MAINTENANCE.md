@@ -253,7 +253,14 @@ Then:
    docker compose logs --since "$TS" web | grep -c PermissionError || true   # expect 0
    ```
 
-   If `web` does not become healthy, recreate it. This is the only step that recreates an application container. First check that `REVEL_TAG` in `.env` is the tag that `docker compose images web` shows. Then run `docker compose up -d --no-deps --force-recreate web`, and open an issue.
+   If `web` does not become healthy, recreate it. This is the only step that recreates an application container. First check that the recreate uses the image that runs now. The two IDs must be equal:
+
+   ```bash
+   docker inspect -f '{{.Image}}' "$(docker compose ps -aq web)"                 # image of the current container
+   docker image inspect -f '{{.Id}}' "$(docker compose config --images web)"    # image that a recreate uses
+   ```
+
+   If the IDs are different, stop and open an issue. Do not recreate `web`. If they are equal, run `docker compose up -d --no-deps --force-recreate web`, and open an issue.
 5. Expire only the maintenance silence: `docker compose exec alertmanager amtool silence expire --alertmanager.url=http://localhost:9093 <SILENCE_ID from step 0>`. Do not expire other silences.
 
 If a check fails, use the rollback of the step that caused it.
