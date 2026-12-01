@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import manifest as mf  # noqa: E402
 import rotate as r  # noqa: E402
 
-SERVICES = ["web", "celery_default", "beat", "telegram", "frontend", "revel_postgres", "pgbouncer",
+SERVICES = ["web", "celery_default", "celery_webhooks", "beat", "telegram", "frontend", "revel_postgres", "pgbouncer",
             "postgres-exporter", "grafana", "alertmanager", "canary"]
 
 ENV = """# header comment
@@ -356,7 +356,7 @@ class StateMachineTests(Base):
         alter = next(i for i, x in enumerate(lines) if "psql" in x)
         pgb = next(i for i, x in enumerate(lines) if "--force-recreate pgbouncer" in x)
         exp = next(i for i, x in enumerate(lines) if "--force-recreate postgres-exporter" in x)
-        roll = next(i for i, x in enumerate(lines) if x.endswith("deploy-rollout.sh roll web celery_default beat telegram"))
+        roll = next(i for i, x in enumerate(lines) if x.endswith("deploy-rollout.sh roll web celery_default celery_webhooks beat telegram"))
         self.assertTrue(alter < pgb < exp < roll)
         sql = self.runner.calls[alter].input
         self.assertIn("ALTER ROLE \"revel\" PASSWORD 'SCRAM-SHA-256$4096:", sql)
@@ -403,6 +403,17 @@ class StateMachineTests(Base):
         rot = self.make(fail=lambda line: line.endswith("deploy-rollout.sh roll nosuch"))
         with self.assertRaisesRegex(r.RotationError, "roll nosuch failed"):
             rot.roll(["nosuch"])
+
+
+class WebhooksWorkerTests(Base):
+    def test_webhooks_worker_is_a_backend_service_rolled_after_celery_default(self) -> None:
+        self.assertIn("celery_webhooks", mf.BACKEND)
+        self.assertEqual(r.SERVICE_ORDER.index("celery_webhooks"), r.SERVICE_ORDER.index("celery_default") + 1)
+
+    def test_secrets_read_by_the_backend_target_the_webhooks_worker(self) -> None:
+        for name in ("SECRET_KEY", "SALT_KEY", "DB_PASSWORD"):
+            secret = mf.MANIFEST[name]
+            self.assertIn("celery_webhooks", secret.services, name)
 
 
 class CheckDriftTests(Base):
@@ -597,7 +608,7 @@ class FinalizeSafetyTests(Base):
         self.assertEqual(rot.finalize(["SALT_KEY"]), 1)
         text = "\n".join(self.out)
         self.assertIn("out of sync", text)
-        self.assertIn("deploy-rollout.sh roll web celery_default beat telegram", text)
+        self.assertIn("deploy-rollout.sh roll web celery_default celery_webhooks beat telegram", text)
         self.assertEqual(self.env("SALT_KEY_FALLBACKS"), "oldsalt+/=")
 
     def test_oidc_retired_pem_deleted_after_archive(self) -> None:
@@ -638,6 +649,13 @@ class ErrorBudgetTests(Base):
                      "INFO celery.app.trace Task payments.handle_error[abc] succeeded",
                      "debug: error_handler registered"):
             self.assertEqual(count(line), 0, line)
+
+    def test_error_scan_reads_the_webhooks_worker_logs(self) -> None:
+        rot = self.make()
+        rot.verify(["web"], self.clock[0])
+        logs = [c for c in self.runner.calls if "logs" in c.argv]
+        self.assertTrue(logs)
+        self.assertIn("celery_webhooks", logs[0].argv)
 
     def test_info_lines_mentioning_error_do_not_fail_verify(self) -> None:
         logs = "\n".join('{"level": "info", "event": "task cleanup_error_logs"}' for _ in range(20))
@@ -897,7 +915,7 @@ class DeployScriptTextTests(unittest.TestCase):
         self.assertIn("container changed during the check; re-run roll", self.text)
 
     def test_deploy_rolls_a_component_that_is_behind_its_local_tag(self) -> None:
-        self.assertIn('component_behind "$IMAGE_BACKEND" web celery_default beat telegram && backend_changed=1', self.text)
+        self.assertIn('component_behind "$IMAGE_BACKEND" web celery_default celery_webhooks beat telegram && backend_changed=1', self.text)
         self.assertIn('component_behind "$IMAGE_FRONTEND" frontend && frontend_changed=1', self.text)
         self.assertLess(self.text.index("component_behind \"$IMAGE_BACKEND\""), self.text.index("nothing to deploy"))
 

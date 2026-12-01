@@ -156,7 +156,7 @@ Each probe prints PASS/FAIL, never a value:
 2. `GET /api/version` inside `web` (compose publishes no host ports, so probes run in the containers).
 3. Frontend `GET /` inside the `frontend` container (same check as its healthcheck).
 4. `docker compose exec -T web python manage.py check` exits 0; the warning IDs it prints are shown, and `oauth.W002` (unreadable OIDC key) fails.
-5. Lines at ERROR/CRITICAL in `docker compose logs --since <rollout start> web celery_default` at most 5 (`verify --error-threshold N`, inclusive).
+5. Lines at ERROR/CRITICAL in `docker compose logs --since <rollout start> web celery_default celery_webhooks` at most 5 (`verify --error-threshold N`, inclusive).
 6. Advisory: `curl -fsS https://$API_DOMAIN/api/version` from the host.
 
 ## Grace windows and why
@@ -219,7 +219,7 @@ You must type `ROTATE DB PASSWORD`. The tool then: backs up `.env` and records t
 synced to disk); writes `DB_PASSWORD` to `.env` FIRST; only then runs `ALTER ROLE <DB_USER> PASSWORD ...`
 through `psql` in `revel_postgres` with a SCRAM-SHA-256 verifier computed on the host (stdin, never argv;
 the plaintext never reaches the server, whose `log_min_error_statement` would write a failed statement to its log);
-recreates `pgbouncer` and `postgres-exporter` (`up -d --no-deps --force-recreate`); rolls `web`, `celery_default`,
+recreates `pgbouncer` and `postgres-exporter` (`up -d --no-deps --force-recreate`); rolls `web`, `celery_default`, `celery_webhooks`,
 `beat`, `telegram`; verifies. On failure it sets the old password back and rolls again. A kill after the `.env`
 write and before `ALTER ROLE` leaves the entry `pending` with the new password only in `.env`; `rollback DB_PASSWORD` is safe in
 both cases. Expect a few
@@ -238,7 +238,7 @@ To recover, run `./deploy-rollout.sh deploy`. It rolls every component whose con
 even when the pull brings nothing new. It applies the migrations through the web rollout and rolls the rest.
 Then run `roll` again.
 
-`roll` also refuses a `web`, `celery_default` or `frontend` that has running and stopped replicas together:
+`roll` also refuses a `web`, `celery_default`, `celery_webhooks` or `frontend` that has running and stopped replicas together:
 `docker rollout` would replace only the stopped one and leave the running replica on its old `.env`. Remove the
 stopped container (`docker compose ps -a`, then `docker rm <id>`) and run `roll` again. `roll` and `deploy` stop
 when `docker compose ps` fails for a service.
@@ -297,16 +297,16 @@ retired values are in `rotation/archive/*.age`.
    PY
    )
    ```
-2. Stop every writer first: `docker compose stop web celery_default beat telegram`. Keep users off the site (your
+2. Stop every writer first: `docker compose stop web celery_default celery_webhooks beat telegram`. Keep users off the site (your
    maintenance page, if you use one). A writer that reads a restored row without the retired keys can save it back
    corrupted (see above).
 3. Restore the dump.
-4. Start the writers on the new `.env`: `docker compose up -d --no-deps web celery_default beat telegram`.
+4. Start the writers on the new `.env`: `docker compose up -d --no-deps web celery_default celery_webhooks beat telegram`.
 5. `docker compose exec -T web python manage.py rotate_encrypted_fields`, then `... --verify`. Keep the site closed
    until `--verify` succeeds. If it fails, do NOT remove the fallbacks: fix the cause and run it again.
 6. Put the two `*_FALLBACKS` variables back to the lines saved in step 1: remove only the values that step 1 added,
    and keep every value that was there before. Then delete `.env.fallbacks.pre-restore` and roll:
-   `./deploy-rollout.sh roll web celery_default beat telegram`.
+   `./deploy-rollout.sh roll web celery_default celery_webhooks beat telegram`.
 
 Each `finalize` writes its own age file (mode 0600, UTC). `age` writes to a hidden `.archive-*.part` file; the file is synced and
 linked under its final name only when it is complete, so no `*.age` file is ever partial. Names: `<YYYY-MM-DD>.age`, or

@@ -44,7 +44,7 @@ FORWARD_ONLY_PHRASES = {"TELEGRAM_BOT_TOKEN": TELEGRAM_CONFIRM_PHRASE, "PUSHOVER
 SECRET_LOOKING = re.compile(r"SECRET|TOKEN|KEY|PASSWORD|WEBHOOK_URL")
 # Structured (structlog JSON) level, or an uppercase level word in a plain line. Never a bare "error".
 ERROR_LINE = re.compile(r'(?i:"level"\s*:\s*"(?:error|critical)")|\b(?:ERROR|CRITICAL)\b')
-SERVICE_ORDER = ["web", "celery_default", "beat", "telegram", "frontend"]
+SERVICE_ORDER = ["web", "celery_default", "celery_webhooks", "beat", "telegram", "frontend"]
 
 
 class RotationError(Exception):
@@ -471,7 +471,7 @@ class Rotator:
             warns = sorted(set(re.findall(r"\((\w+\.[WE]\d+)\)", (r.stdout or "") + (r.stderr or ""))))
             results.append(("manage.py check", r.returncode == 0 and "oauth.W002" not in warns,
                             f"exit {r.returncode}; warnings: {', '.join(warns) or 'none'}"))
-            targets = self.filter_active(["web", "celery_default"])
+            targets = self.filter_active(["web", "celery_default", "celery_webhooks"])
             r = self.compose("logs", "--no-color", "--since", since.strftime("%Y-%m-%dT%H:%M:%SZ"), *targets)
             n = sum(1 for line in (r.stdout or "").splitlines() if ERROR_LINE.search(line))
             results.append((f"error lines since rollout (max {self.error_threshold})",

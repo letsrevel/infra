@@ -58,6 +58,11 @@ services:
     env_file:
       - .env
     environment:
+      # Webhook deliveries go to their own queue, served by celery_webhooks. Every
+      # service that enqueues or consumes backend tasks must carry the same value:
+      # the producer picks the queue. Not in .env.example on purpose: without this
+      # compose file the backend default (the default queue) applies. (infra#100)
+      WEBHOOKS_QUEUE: webhooks
       # Don't trace the one-click unsubscribe endpoint (infra#55). Its URL
       # carries `?token=`, a JWT holding the recipient's email and valid for
       # ~10 years, and the Django instrumentation records the raw request
@@ -122,6 +127,8 @@ services:
     command: celery -A revel worker --loglevel=INFO --concurrency=${CELERY_CONCURRENCY:-4} --max-tasks-per-child=1000 --hostname=worker-default@%h
     env_file:
       - .env
+    environment:
+      WEBHOOKS_QUEUE: webhooks  # producer side, see web (infra#100)
     volumes:
       - ./media:/app/src/media
       - ./geo-data:/app/src/geo/data
@@ -146,6 +153,46 @@ services:
           memory: ${CELERY_MEM_LIMIT:-8g}
           cpus: ${CELERY_CPU_LIMIT:-4.0}
 
+  # Webhook deliveries (infra#100). Consumes only the `webhooks` queue so a slow or
+  # failing third-party endpoint cannot delay emails or payment follow-ups on the
+  # default queue. Producers (web, celery_default, beat) route here through
+  # WEBHOOKS_QUEUE. Inert until the backend reads that variable.
+  celery_webhooks:
+    image: ghcr.io/letsrevel/revel:${REVEL_TAG:-latest}
+    restart: always
+    stop_grace_period: 300s  # Match CELERY_TASK_TIME_LIMIT so running tasks can finish
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command: celery -A revel worker -Q webhooks --loglevel=INFO --concurrency=${WEBHOOKS_CONCURRENCY:-4} --max-tasks-per-child=1000 --hostname=worker-webhooks@%h
+    env_file:
+      - .env
+    environment:
+      WEBHOOKS_QUEUE: webhooks
+    volumes:
+      - ./media:/app/src/media
+      - ./certs:/app/certs:ro
+    networks:
+      - revel_network
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A revel inspect ping -d worker-webhooks@$(hostname) --timeout 5"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: ${WEBHOOKS_MEM_LIMIT:-1g}
+          cpus: ${WEBHOOKS_CPU_LIMIT:-1.0}
+
   beat:
     image: ghcr.io/letsrevel/revel:${REVEL_TAG:-latest}
     restart: always
@@ -158,6 +205,8 @@ services:
     command: celery -A revel beat --scheduler django_celery_beat.schedulers:DatabaseScheduler --loglevel=INFO
     env_file:
       - .env
+    environment:
+      WEBHOOKS_QUEUE: webhooks  # producer side, see web (infra#100)
     volumes:
       - ./media:/app/src/media
     networks:
@@ -189,6 +238,8 @@ services:
     command: python manage.py run_post_deploy
     env_file:
       - .env
+    environment:
+      WEBHOOKS_QUEUE: webhooks  # producer side, see web (infra#100)
     volumes:
       - ./media:/app/src/media
       - ./geo-data:/app/src/geo/data
@@ -218,6 +269,8 @@ services:
     command: python manage.py run_telegram_bot
     env_file:
       - .env
+    environment:
+      WEBHOOKS_QUEUE: webhooks  # producer side, see web (infra#100)
     volumes:
       - ./media:/app/src/media
       # Management commands run Django system checks: with OIDC_SIGNING_KEY_PATH set
@@ -433,6 +486,9 @@ services:
         max-file: "3"
     environment:
       REDIS_ADDR: redis:6379
+      # Length of the Celery `webhooks` list, as redis_key_size{db="db0",key="webhooks"}
+      # for the WebhooksQueueBacklog / WebhooksWorkerStalled alerts (infra#100).
+      REDIS_EXPORTER_CHECK_SINGLE_KEYS: db${CELERY_REDIS_DB:-0}=webhooks
     expose:
       - "9121"
     networks:
