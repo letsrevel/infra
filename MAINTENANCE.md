@@ -18,7 +18,7 @@ Run each command from `~/infra` on the server unless the step says otherwise.
 | `clamav` | `latest` | `1.5.5` |
 | Host packages | current | kernel, `libc6`, `systemd`, `docker-ce` 29.10.1, `containerd` 2.4.2, `runc` |
 
-The `ghcr.io/letsrevel/revel*` images do not change. The commands in this runbook name only the infrastructure services, so they never pull or recreate an application container, even when `REVEL_TAG` or `REVEL_FRONTEND_TAG` is unset (Compose then resolves it to `latest`).
+The `ghcr.io/letsrevel/revel*` images do not change. The commands in this runbook name only the infrastructure services, so they never pull or recreate an application container (except the recovery fallback in post-check 4), even when `REVEL_TAG` or `REVEL_FRONTEND_TAG` is unset (Compose then resolves it to `latest`).
 
 ## Before the window
 
@@ -247,12 +247,13 @@ Then:
 4. Restart `web` in place once, and check that it comes back (infra#97). A reboot restarts the same container, and a new start-up fault can hide until the next restart:
 
    ```bash
+   TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
    docker compose restart web
    docker compose ps web                                     # expect healthy; wait up to 2 minutes
-   docker compose logs --tail=50 web | grep -c PermissionError   # expect 0
+   docker compose logs --since "$TS" web | grep -c PermissionError || true   # expect 0
    ```
 
-   If `web` does not become healthy, recreate it with `docker compose up -d --no-deps --force-recreate web`, then open an issue.
+   If `web` does not become healthy, recreate it. This is the only step that recreates an application container. First check that `REVEL_TAG` in `.env` is the tag that `docker compose images web` shows. Then run `docker compose up -d --no-deps --force-recreate web`, and open an issue.
 5. Expire only the maintenance silence: `docker compose exec alertmanager amtool silence expire --alertmanager.url=http://localhost:9093 <SILENCE_ID from step 0>`. Do not expire other silences.
 
 If a check fails, use the rollback of the step that caused it.
