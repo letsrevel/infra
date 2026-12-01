@@ -28,10 +28,10 @@ tests:
               description: "The webhooks queue has held more than 500 tasks for 10 minutes. Deliveries are slow or a destination is failing. Check `docker compose logs celery_webhooks` and `docker compose ps celery_webhooks`."
 
   # Small constant queue that never drains: worker stalled.
-  - interval: 1m
+  - interval: 15s
     input_series:
       - series: 'redis_key_size{db="db0",key="webhooks"}'
-        values: '5x40'
+        values: '5x160'
     alert_rule_test:
       - eval_time: 30m
         alertname: WebhooksWorkerStalled
@@ -59,6 +59,16 @@ tests:
     input_series:
       - series: 'redis_key_size{db="db0",key="webhooks"}'
         values: '400 390 380 370 360 350 340 330 320 310 300 290 280 270 260 250 240 230 220 210 200 190 180 170 160 150 140 130 120 110 100'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: WebhooksWorkerStalled
+        exp_alerts: []
+
+  # Exporter drops the series while the list is empty (gaps): healthy, no stalled alert.
+  - interval: 15s
+    input_series:
+      - series: 'redis_key_size{db="db0",key="webhooks"}'
+        values: '5 5 _ _ _ _ _ 3 3 3 _ _ _ _ _ _ _ _ 4 4 4 4 _ _ _ _ _ _ _ _ 6 6 6 _ _ _ _ _ _ _ _ _ _ 2 2 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 3 3 3 3 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _'
     alert_rule_test:
       - eval_time: 30m
         alertname: WebhooksWorkerStalled

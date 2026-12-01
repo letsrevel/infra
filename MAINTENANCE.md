@@ -129,7 +129,7 @@ Record the running clients first, so that `web` and `beat` are in the list and s
 
 ```bash
 CLIENT_SVCS=$(docker compose ps --services --status running \
-  | grep -xE 'web|celery_default|beat|post_deploy|telegram' | tr '\n' ' ')
+  | grep -xE 'web|celery_default|celery_webhooks|beat|post_deploy|telegram' | tr '\n' ' ')
 echo "$CLIENT_SVCS"
 docker compose stop beat web
 docker compose exec -T celery_default python manage.py reboot_check --wait --timeout 600 --interval 5

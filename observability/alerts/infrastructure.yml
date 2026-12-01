@@ -183,6 +183,8 @@ groups:
       # from redis_exporter (redis_key_size, REDIS_EXPORTER_CHECK_SINGLE_KEYS).
       # Worker down is detected as "queue not draining". An idle dead worker with
       # an empty queue does not alert; the next delivery then fills the queue and does.
+      # count_over_time (35 of ~40 scrapes in 10m) makes the stalled rule safe if redis_exporter
+      # drops the series while the list is empty: gaps then mean the queue was empty.
 
       # Webhooks queue backlog
       - alert: WebhooksQueueBacklog
@@ -196,7 +198,10 @@ groups:
 
       # Webhooks worker stalled (down or hung)
       - alert: WebhooksWorkerStalled
-        expr: min_over_time(redis_key_size{key="webhooks"}[10m]) > 0 and delta(redis_key_size{key="webhooks"}[10m]) >= 0
+        expr: |
+          min_over_time(redis_key_size{key="webhooks"}[10m]) > 0
+          and delta(redis_key_size{key="webhooks"}[10m]) >= 0
+          and count_over_time(redis_key_size{key="webhooks"}[10m]) >= 35
         for: 5m
         labels:
           severity: warning

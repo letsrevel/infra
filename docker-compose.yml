@@ -238,6 +238,8 @@ services:
     command: python manage.py run_post_deploy
     env_file:
       - .env
+    environment:
+      WEBHOOKS_QUEUE: webhooks  # producer side, see web (infra#100)
     volumes:
       - ./media:/app/src/media
       - ./geo-data:/app/src/geo/data
@@ -267,6 +269,8 @@ services:
     command: python manage.py run_telegram_bot
     env_file:
       - .env
+    environment:
+      WEBHOOKS_QUEUE: webhooks  # producer side, see web (infra#100)
     volumes:
       - ./media:/app/src/media
       # Management commands run Django system checks: with OIDC_SIGNING_KEY_PATH set

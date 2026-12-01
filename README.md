@@ -74,7 +74,7 @@ The wizard asks for one Google OAuth client and uses it for two separate toggles
 
 `celery_webhooks` is a Celery worker that consumes only the `webhooks` queue. It keeps slow or failing webhook destinations from delaying emails, notifications and payment follow-ups on the default queue. It uses the backend image and starts with the rest of the stack.
 
-The producer chooses the queue. For this reason `docker-compose.yml` sets `WEBHOOKS_QUEUE=webhooks` on `web`, `celery_default`, `beat` and `celery_webhooks`. `WEBHOOKS_QUEUE` is not in `.env.example` on purpose. If you upgrade the image without this compose file, the variable is not set and the backend sends webhook deliveries to the default queue, so they are still delivered.
+The producer chooses the queue. For this reason `docker-compose.yml` sets `WEBHOOKS_QUEUE=webhooks` on every backend service (`web`, `celery_default`, `beat`, `telegram`, `post_deploy`) and on `celery_webhooks`. `WEBHOOKS_QUEUE` is not in `.env.example` on purpose. If you upgrade the image without this compose file, the variable is not set and the backend sends webhook deliveries to the default queue, so they are still delivered.
 
 The other `WEBHOOKS_*` variables and `WEBHOOK_DELIVERY_RETENTION_DAYS` are in `.env.example` with safe defaults (the generic webhooks feature is off). `WEBHOOKS_CONCURRENCY`, `WEBHOOKS_MEM_LIMIT` and `WEBHOOKS_CPU_LIMIT` size the worker. The backend ignores all of these until it ships webhook support. The `observability` profile alerts on the queue length (see `ALERTING_SETUP.md`).
 
@@ -116,7 +116,7 @@ The Cloudflare token and zone id, the URL template and the Turnstile hostname li
 
 ### Data directory ownership
 
-The backend containers (`web`, `celery_default`, `beat`, `telegram`) run as a non-root user, `appuser` (uid/gid 997). They write to bind-mounted directories from the checkout: `media/` (uploads, logos, generated PDFs and wallet passes; all four), plus `geo-data/` (the periodic IP2Location refresh) and `sentinel/` (the LLM sentinel model) for `web` and `celery_default` only. A fresh clone belongs to whoever cloned it, so without a chown those writes fail with `PermissionError: [Errno 13]`. `setup.sh` reads the uid/gid from the image and runs the chown for you (with `sudo` when not root). On an install that did not go through the wizard:
+The backend containers (`web`, `celery_default`, `celery_webhooks`, `beat`, `telegram`) run as a non-root user, `appuser` (uid/gid 997). They write to bind-mounted directories from the checkout: `media/` (uploads, logos, generated PDFs and wallet passes; all five), plus `geo-data/` (the periodic IP2Location refresh) and `sentinel/` (the LLM sentinel model) for `web` and `celery_default` only. A fresh clone belongs to whoever cloned it, so without a chown those writes fail with `PermissionError: [Errno 13]`. `setup.sh` reads the uid/gid from the image and runs the chown for you (with `sudo` when not root). On an install that did not go through the wizard:
 
 ```bash
 docker compose run --rm --no-deps --entrypoint id web     # expect uid=997(appuser) gid=997(appuser)
