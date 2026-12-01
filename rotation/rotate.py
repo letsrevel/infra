@@ -44,7 +44,7 @@ FORWARD_ONLY_PHRASES = {"TELEGRAM_BOT_TOKEN": TELEGRAM_CONFIRM_PHRASE, "PUSHOVER
 SECRET_LOOKING = re.compile(r"SECRET|TOKEN|KEY|PASSWORD|WEBHOOK_URL")
 # Structured (structlog JSON) level, or an uppercase level word in a plain line. Never a bare "error".
 ERROR_LINE = re.compile(r'(?i:"level"\s*:\s*"(?:error|critical)")|\b(?:ERROR|CRITICAL)\b')
-SERVICE_ORDER = ["web", "celery_default", "beat", "telegram", "frontend"]
+SERVICE_ORDER = ["web", "celery_default", "celery_webhooks", "beat", "telegram", "frontend"]
 
 
 class RotationError(Exception):

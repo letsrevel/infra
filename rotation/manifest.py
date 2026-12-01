@@ -17,7 +17,7 @@ DB_PASSWORD = "db_password"
 GRAFANA_ADMIN = "grafana_admin"
 
 # Backend image services that read the Django env (SECRET_KEY, DB_*, ...).
-BACKEND = ("web", "celery_default", "beat", "telegram")
+BACKEND = ("web", "celery_default", "celery_webhooks", "beat", "telegram")
 WEB_CELERY = ("web", "celery_default")
 
 
