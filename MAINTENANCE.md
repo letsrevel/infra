@@ -18,7 +18,7 @@ Run each command from `~/infra` on the server unless the step says otherwise.
 | `clamav` | `latest` | `1.5.5` |
 | Host packages | current | kernel, `libc6`, `systemd`, `docker-ce` 29.10.1, `containerd` 2.4.2, `runc` |
 
-The `ghcr.io/letsrevel/revel*` images do not change. The commands in this runbook name only the infrastructure services, so they never pull or recreate an application container, even when `REVEL_TAG` or `REVEL_FRONTEND_TAG` is unset (Compose then resolves it to `latest`).
+The `ghcr.io/letsrevel/revel*` images do not change. The commands in this runbook name only the infrastructure services, so they never pull or recreate an application container (except the recovery fallback in post-check 4), even when `REVEL_TAG` or `REVEL_FRONTEND_TAG` is unset (Compose then resolves it to `latest`).
 
 ## Before the window
 
@@ -125,14 +125,14 @@ Do not downgrade `libc6` or `systemd` by hand. Reboot into the old kernel from t
 ### Stop the database clients
 
 Stop every client before the database image changes. A client that runs on a changed collation can use text indexes that are now wrong.
-Drain Celery first, as `safe-reboot.sh` does:
+Record the running clients first, so that `web` and `beat` are in the list and start again later. Then drain Celery, as `safe-reboot.sh` does:
 
 ```bash
-docker compose stop beat web
-docker compose exec -T celery_default python manage.py reboot_check --wait --timeout 600 --interval 5
 CLIENT_SVCS=$(docker compose ps --services --status running \
   | grep -xE 'web|celery_default|beat|post_deploy|telegram' | tr '\n' ' ')
 echo "$CLIENT_SVCS"
+docker compose stop beat web
+docker compose exec -T celery_default python manage.py reboot_check --wait --timeout 600 --interval 5
 docker compose stop $CLIENT_SVCS
 ```
 
@@ -244,7 +244,24 @@ Then:
 1. Open Grafana or Prometheus. Check that the targets of the jobs `redis`, `node`, `alloy` and `healthcheck` are up (the `healthcheck` job runs through `blackbox-exporter`).
 2. If prod runs the `antivirus` profile, check that the `clamav` container is healthy (`docker compose logs --tail=20 clamav`).
 3. Check `docker compose logs --tail=30 canary`. A single `502` right after `canary_starting` is a known, harmless start-up race. A second failure is not.
-4. Expire only the maintenance silence: `docker compose exec alertmanager amtool silence expire --alertmanager.url=http://localhost:9093 <SILENCE_ID from step 0>`. Do not expire other silences.
+4. Restart `web` in place once, and check that it comes back (infra#97). A reboot restarts the same container, and a new start-up fault can hide until the next restart:
+
+   ```bash
+   TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+   docker compose restart web
+   docker compose ps web                                     # expect healthy; wait up to 2 minutes
+   docker compose logs --since "$TS" web | grep -c PermissionError || true   # expect 0
+   ```
+
+   If `web` does not become healthy, recreate it. This is the only step that recreates an application container. First check that the recreate uses the image that runs now. The two IDs must be equal:
+
+   ```bash
+   docker inspect -f '{{.Image}}' "$(docker compose ps -aq web)"                 # image of the current container
+   docker image inspect -f '{{.Id}}' "$(docker compose config --images web)"    # image that a recreate uses
+   ```
+
+   If the IDs are different, stop and open an issue. Do not recreate `web`. If they are equal, run `docker compose up -d --no-deps --force-recreate web`, and open an issue.
+5. Expire only the maintenance silence: `docker compose exec alertmanager amtool silence expire --alertmanager.url=http://localhost:9093 <SILENCE_ID from step 0>`. Do not expire other silences.
 
 If a check fails, use the rollback of the step that caused it.
 

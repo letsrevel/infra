@@ -83,6 +83,10 @@ services:
         target: /tmp/prometheus_multiproc
         tmpfs:
           size: 1073741824  # 1 GiB cap, months of headroom between deploys
+          # Required (infra#97). Without it, the first start mounts the tmpfs as 1777, but an
+          # in-place restart (restart policy, daemon restart, reboot) remounts it as 755 root.
+          # Then appuser cannot create metric files and `migrate` crash-loops on PermissionError.
+          mode: 01777
       - ./media:/app/src/media
       - ./geo-data:/app/src/geo/data
       - ./sentinel:/app/src/questionnaires/llms/sentinel
