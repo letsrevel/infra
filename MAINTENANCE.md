@@ -156,14 +156,14 @@ docker compose exec pgbouncer pg_isready -h localhost -p 6432
 
 ### PostGIS extension
 
-The new image has PostGIS 3.7 libraries. The database still has the 3.5 SQL objects. Update them in each database that uses PostGIS:
+The new image has PostGIS 3.7 libraries. The database still has the 3.5 SQL objects. Update them in each database that uses PostGIS. This function updates `postgis` and every installed `postgis_*` extension in one step (PostGIS 3.x):
 
 ```bash
 docker compose exec -T revel_postgres psql -U "$DB_USER" -d "$DB_NAME" -c '\dx'
-docker compose exec -T revel_postgres psql -U "$DB_USER" -d "$DB_NAME" -c 'ALTER EXTENSION postgis UPDATE;'
+docker compose exec -T revel_postgres psql -U "$DB_USER" -d "$DB_NAME" -c 'SELECT postgis_extensions_upgrade();'
 ```
 
-Run `ALTER EXTENSION <name> UPDATE;` for every other PostGIS-related extension that `\dx` shows (for example `postgis_topology`, `postgis_raster`, `postgis_tiger_geocoder`, `address_standardizer`). Leave the others alone.
+Fallback, if the function fails: run `ALTER EXTENSION <name> UPDATE;` for `postgis` and for every other PostGIS-related extension that `\dx` shows (for example `postgis_topology`, `postgis_raster`, `postgis_tiger_geocoder`, `address_standardizer`). Leave the others alone.
 
 Check the result:
 
@@ -172,7 +172,7 @@ docker compose exec -T revel_postgres psql -U "$DB_USER" -d "$DB_NAME" -c 'SELEC
 docker compose exec -T revel_postgres psql -U "$DB_USER" -d "$DB_NAME" -c 'SELECT version();'
 ```
 
-Expect PostGIS `3.7.x` and PostgreSQL `17.12`.
+Expect PostGIS `3.7.x` and PostgreSQL `17.12`. The PostGIS output must not say that procs need an upgrade.
 
 ### Collation check (required)
 
@@ -186,10 +186,17 @@ docker compose exec -T revel_postgres psql -U "$DB_USER" -d "$DB_NAME" \
 docker compose logs revel_postgres | grep -i 'collation'
 ```
 
+Also list the non-default collations that changed. Run this in the application database:
+
+```bash
+docker compose exec -T revel_postgres psql -U "$DB_USER" -d "$DB_NAME" \
+  -c "SELECT collname, collversion, pg_collation_actual_version(oid) FROM pg_collation WHERE collversion IS NOT NULL AND collversion <> pg_collation_actual_version(oid);"
+```
+
 - If `datcollversion` equals `actual` for all rows, the sort order is the same. Start the clients: `docker compose start $CLIENT_SVCS`.
 - If they differ, the clients stay stopped. Do this:
   1. Run `REINDEX DATABASE <db>;` in each affected database. It takes locks. Time it in the demo rehearsal first and write the time in the PR.
-  2. Run `ALTER DATABASE <db> REFRESH COLLATION VERSION;` in each affected database.
+  2. Run `ALTER DATABASE <db> REFRESH COLLATION VERSION;` in each affected database. `template1` and `postgres` also need it if their versions differ. They need no `REINDEX` unless they hold indexes on text. The application database is the one to time.
   3. Start the clients: `docker compose start $CLIENT_SVCS`.
 
 (The demo rehearsal must run this check on a copy of real data, because the outcome is not known yet.)
