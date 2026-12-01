@@ -64,11 +64,12 @@ tests:
         alertname: WebhooksWorkerStalled
         exp_alerts: []
 
-  # Exporter drops the series while the list is empty (gaps): healthy, no stalled alert.
+  # Exporter drops the series while the list is empty (gaps): positive samples only, but
+  # the queue was empty half the time, so no stalled alert. Fails without the count guard.
   - interval: 15s
     input_series:
       - series: 'redis_key_size{db="db0",key="webhooks"}'
-        values: '5 5 _ _ _ _ _ 3 3 3 _ _ _ _ _ _ _ _ 4 4 4 4 _ _ _ _ _ _ _ _ 6 6 6 _ _ _ _ _ _ _ _ _ _ 2 2 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 3 3 3 3 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _'
+        values: '3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _ 3 3 _ _'
     alert_rule_test:
       - eval_time: 30m
         alertname: WebhooksWorkerStalled
