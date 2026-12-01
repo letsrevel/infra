@@ -18,7 +18,7 @@ Run each command from `~/infra` on the server unless the step says otherwise.
 | `clamav` | `latest` | `1.5.5` |
 | Host packages | current | kernel, `libc6`, `systemd`, `docker-ce` 29.10.1, `containerd` 2.4.2, `runc` |
 
-The `ghcr.io/letsrevel/revel*` images do not change. `deploy.sh` pins them.
+The `ghcr.io/letsrevel/revel*` images do not change. The commands in this runbook name only the infrastructure services, so they never pull or recreate an application container, even when `REVEL_TAG` or `REVEL_FRONTEND_TAG` is unset (Compose then resolves it to `latest`).
 
 ## Before the window
 
@@ -41,9 +41,10 @@ dpkg -l | grep -E 'docker|containerd|runc|libc6|systemd' > ~/pkgs-before.txt   #
 Silence the alerts that fire on a lockstep restart. `CanaryLoginFailed` fires on every full restart. Silence the rest of the stack for the same time.
 
 ```bash
-docker compose exec alertmanager amtool silence add \
+SILENCE_ID=$(docker compose exec -T alertmanager amtool silence add \
   --alertmanager.url=http://localhost:9093 \
-  alertname=~".+" --duration=45m --comment="infra#95 maintenance window"
+  alertname=~".+" --duration=45m --comment="infra#95 maintenance window")
+echo "$SILENCE_ID"        # write this ID down: step 6 expires only this silence
 ```
 
 Stop here if any service is unhealthy. Fix that first.
@@ -72,12 +73,17 @@ Rollback: nothing has changed yet.
 
 ## 2. Pull the new images
 
+Use one shell for steps 2 to 4, because the variables stay in it.
+
 ```bash
 grep COMPOSE_PROFILES .env      # the profiles that prod runs
-docker compose pull
+INFRA_SVCS=$(docker compose config --services \
+  | grep -xE 'caddy|revel_postgres|redis-exporter|blackbox-exporter|alloy|clamav' | tr '\n' ' ')
+echo "$INFRA_SVCS"             # only services that prod runs; do not add --profile flags
+docker compose pull $INFRA_SVCS
 ```
 
-Pulling does not restart anything. Prod's `COMPOSE_PROFILES` in `.env` decides which services exist, so do not add `--profile` flags.
+`docker compose config --services` follows `COMPOSE_PROFILES`, so the list holds only the services that prod runs. Pulling does not restart anything. The application images are not pulled.
 
 Rollback: nothing has changed yet. Old images stay on the disk until you prune.
 
@@ -88,8 +94,12 @@ sudo apt-get update
 apt list --upgradable 2>/dev/null | grep -E 'linux-image|libc6|systemd|docker-ce|containerd|runc'
 sudo apt-get install --only-upgrade -y \
   libc6 systemd docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-sudo apt-get upgrade -y
+sudo apt-get -s full-upgrade | grep -E '^(Inst|Remv)'    # read the list: no package should be removed
+sudo apt-get full-upgrade -y
+apt list --installed 'linux-image-*' 2>/dev/null | grep -v 'meta'   # the new kernel must be here
 ```
+
+Plain `apt-get upgrade` does not install a new kernel package, because the kernel meta-package needs a new dependency. `full-upgrade` does. If the new `linux-image-*` package is still missing, install it by name (the name from the `apt list --upgradable` output above) before the reboot.
 
 The Docker daemon may restart during this step. Containers have `restart: always`, so they come back by themselves, but they use the old compose settings until step 4.
 Expect a short outage and a `CanaryLoginFailed` blip.
@@ -112,13 +122,29 @@ Do not downgrade `libc6` or `systemd` by hand. Reboot into the old kernel from t
 
 ## 4. Switch containers and update PostGIS
 
+### Stop the database clients
+
+Stop every client before the database image changes. A client that runs on a changed collation can use text indexes that are now wrong.
+Drain Celery first, as `safe-reboot.sh` does:
+
+```bash
+docker compose stop beat web
+docker compose exec -T celery_default python manage.py reboot_check --wait --timeout 600 --interval 5
+CLIENT_SVCS=$(docker compose ps --services --status running \
+  | grep -xE 'web|celery_default|beat|post_deploy|telegram' | tr '\n' ' ')
+echo "$CLIENT_SVCS"
+docker compose stop $CLIENT_SVCS
+```
+
+Keep the clients stopped until the collation check below passes. The site is down from here.
+
 ### Containers
 
 ```bash
-docker compose up -d
+docker compose up -d $INFRA_SVCS
 ```
 
-`up -d` starts only the services in `COMPOSE_PROFILES` and recreates only the containers whose image changed. The Postgres container restarts, and PgBouncer reconnects.
+`up -d` with service names recreates only the named containers whose image changed. The Postgres container restarts, and PgBouncer reconnects. No application container is recreated.
 Caddy needs no extra reload: the new container reads the same Caddyfile.
 
 ```bash
@@ -160,18 +186,17 @@ docker compose exec -T revel_postgres psql -U "$DB_USER" -d "$DB_NAME" \
 docker compose logs revel_postgres | grep -i 'collation'
 ```
 
-- If `datcollversion` equals `actual` for all rows, the sort order is the same. Continue.
-- If they differ, PostgreSQL prints a warning at each connection. Do this before the reboot:
-  1. Stop every service that writes to the database: `docker compose stop web celery_default beat post_deploy telegram` (name only the services that `docker compose ps` lists). Stop any other client of the database too.
-  2. Run `REINDEX DATABASE <db>;` in each affected database. It takes locks. Time it in the demo rehearsal first and write the time in the PR.
-  3. Run `ALTER DATABASE <db> REFRESH COLLATION VERSION;` in each affected database.
-  4. Start the services again (`docker compose up -d`).
+- If `datcollversion` equals `actual` for all rows, the sort order is the same. Start the clients: `docker compose start $CLIENT_SVCS`.
+- If they differ, the clients stay stopped. Do this:
+  1. Run `REINDEX DATABASE <db>;` in each affected database. It takes locks. Time it in the demo rehearsal first and write the time in the PR.
+  2. Run `ALTER DATABASE <db> REFRESH COLLATION VERSION;` in each affected database.
+  3. Start the clients: `docker compose start $CLIENT_SVCS`.
 
 (The demo rehearsal must run this check on a copy of real data, because the outcome is not known yet.)
 
 Rollback:
 
-- Before `ALTER EXTENSION`: set the image back to `postgis/postgis:17-3.5` in `docker-compose.yml` and run `docker compose up -d revel_postgres`. The data directory is compatible. If you already ran `REINDEX` and `REFRESH COLLATION VERSION`, run both again after you go back to 17-3.5, because glibc changes again.
+- Before `ALTER EXTENSION`: set the image back to `postgis/postgis:17-3.5` in `docker-compose.yml` and run `docker compose up -d revel_postgres`, then start the clients. The data directory is compatible. If you already ran `REINDEX` and `REFRESH COLLATION VERSION`, run both again after you go back to 17-3.5, because glibc changes again.
 - After `ALTER EXTENSION`: do not go back to 17-3.5. The database objects are on 3.7. Restore the dump from step 1 into a fresh volume with the old image instead. This is a long outage. Ask the lead first.
 - Caddy: set the image back to `caddy:2.11.4`, then `docker compose up -d caddy`.
 - Other images: put `latest` back for that service and run `docker compose up -d <service>`.
@@ -212,7 +237,7 @@ Then:
 1. Open Grafana or Prometheus. Check that the targets of the jobs `redis`, `node`, `alloy` and `healthcheck` are up (the `healthcheck` job runs through `blackbox-exporter`).
 2. If prod runs the `antivirus` profile, check that the `clamav` container is healthy (`docker compose logs --tail=20 clamav`).
 3. Check `docker compose logs --tail=30 canary`. A single `502` right after `canary_starting` is a known, harmless start-up race. A second failure is not.
-4. Expire the silence: `docker compose exec alertmanager amtool silence expire --alertmanager.url=http://localhost:9093 $(docker compose exec -T alertmanager amtool silence query -q --alertmanager.url=http://localhost:9093)`.
+4. Expire only the maintenance silence: `docker compose exec alertmanager amtool silence expire --alertmanager.url=http://localhost:9093 <SILENCE_ID from step 0>`. Do not expire other silences.
 
 If a check fails, use the rollback of the step that caused it.
 
