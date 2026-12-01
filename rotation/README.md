@@ -156,7 +156,7 @@ Each probe prints PASS/FAIL, never a value:
 2. `GET /api/version` inside `web` (compose publishes no host ports, so probes run in the containers).
 3. Frontend `GET /` inside the `frontend` container (same check as its healthcheck).
 4. `docker compose exec -T web python manage.py check` exits 0; the warning IDs it prints are shown, and `oauth.W002` (unreadable OIDC key) fails.
-5. Lines at ERROR/CRITICAL in `docker compose logs --since <rollout start> web celery_default` at most 5 (`verify --error-threshold N`, inclusive).
+5. Lines at ERROR/CRITICAL in `docker compose logs --since <rollout start> web celery_default celery_webhooks` at most 5 (`verify --error-threshold N`, inclusive).
 6. Advisory: `curl -fsS https://$API_DOMAIN/api/version` from the host.
 
 ## Grace windows and why

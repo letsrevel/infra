@@ -650,6 +650,13 @@ class ErrorBudgetTests(Base):
                      "debug: error_handler registered"):
             self.assertEqual(count(line), 0, line)
 
+    def test_error_scan_reads_the_webhooks_worker_logs(self) -> None:
+        rot = self.make()
+        rot.verify(["web"], self.clock[0])
+        logs = [c for c in self.runner.calls if "logs" in c.argv]
+        self.assertTrue(logs)
+        self.assertIn("celery_webhooks", logs[0].argv)
+
     def test_info_lines_mentioning_error_do_not_fail_verify(self) -> None:
         logs = "\n".join('{"level": "info", "event": "task cleanup_error_logs"}' for _ in range(20))
         rot = self.make(logs=logs)

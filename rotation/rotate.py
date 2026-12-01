@@ -471,7 +471,7 @@ class Rotator:
             warns = sorted(set(re.findall(r"\((\w+\.[WE]\d+)\)", (r.stdout or "") + (r.stderr or ""))))
             results.append(("manage.py check", r.returncode == 0 and "oauth.W002" not in warns,
                             f"exit {r.returncode}; warnings: {', '.join(warns) or 'none'}"))
-            targets = self.filter_active(["web", "celery_default"])
+            targets = self.filter_active(["web", "celery_default", "celery_webhooks"])
             r = self.compose("logs", "--no-color", "--since", since.strftime("%Y-%m-%dT%H:%M:%SZ"), *targets)
             n = sum(1 for line in (r.stdout or "").splitlines() if ERROR_LINE.search(line))
             results.append((f"error lines since rollout (max {self.error_threshold})",

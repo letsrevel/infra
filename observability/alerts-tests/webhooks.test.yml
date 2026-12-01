@@ -44,21 +44,22 @@ tests:
               summary: "Webhooks worker is not draining the queue"
               description: "The webhooks queue was never empty in the last 10 minutes and did not shrink. The celery_webhooks worker is probably down or hung. Run `docker compose ps celery_webhooks` and `docker compose logs --tail 100 celery_webhooks`."
 
-  # A healthy worker: the queue reaches 0 regularly, so no stalled alert.
-  - interval: 1m
+  # A healthy worker: the queue reaches 0 every minute, so min_over_time is 0. Net change over
+  # the last 10 minutes is 0 (delta >= 0 holds), so only the min_over_time predicate saves it.
+  - interval: 15s
     input_series:
       - series: 'redis_key_size{db="db0",key="webhooks"}'
-        values: '5 0 3 0 8 2 0 4 0 6 0 3 0 9 0 2 0 5 0 3 0 4 0 2 0 7 0 3 0 1 0 2 0 3 0 4 0'
+        values: '3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3 3 3 0 3'
     alert_rule_test:
       - eval_time: 30m
         alertname: WebhooksWorkerStalled
         exp_alerts: []
 
-  # A shrinking (draining) backlog does not count as stalled.
-  - interval: 1m
+  # A shrinking (draining) backlog, positive all the time: only the delta predicate saves it.
+  - interval: 15s
     input_series:
       - series: 'redis_key_size{db="db0",key="webhooks"}'
-        values: '400 390 380 370 360 350 340 330 320 310 300 290 280 270 260 250 240 230 220 210 200 190 180 170 160 150 140 130 120 110 100'
+        values: '400 397 394 391 388 385 382 379 376 373 370 367 364 361 358 355 352 349 346 343 340 337 334 331 328 325 322 319 316 313 310 307 304 301 298 295 292 289 286 283 280 277 274 271 268 265 262 259 256 253 250 247 244 241 238 235 232 229 226 223 220 217 214 211 208 205 202 199 196 193 190 187 184 181 178 175 172 169 166 163 160 157 154 151 148 145 142 139 136 133 130 127 124 121 118 115 112 109 106 103 100 97 94 91 88 85 82 79 76 73 70 67 64 61 58 55 52 49 46 43 40'
     alert_rule_test:
       - eval_time: 30m
         alertname: WebhooksWorkerStalled
