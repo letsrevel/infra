@@ -73,11 +73,11 @@ Rollback: nothing has changed yet.
 ## 2. Pull the new images
 
 ```bash
-docker compose pull caddy revel_postgres
-docker compose --profile observability pull redis-exporter blackbox-exporter alloy clamav
+grep COMPOSE_PROFILES .env      # the profiles that prod runs
+docker compose pull
 ```
 
-Pulling does not restart anything. Add other profiles that prod uses to `--profile` if the command names a service that does not exist.
+Pulling does not restart anything. Prod's `COMPOSE_PROFILES` in `.env` decides which services exist, so do not add `--profile` flags.
 
 Rollback: nothing has changed yet. Old images stay on the disk until you prune.
 
@@ -115,11 +115,10 @@ Do not downgrade `libc6` or `systemd` by hand. Reboot into the old kernel from t
 ### Containers
 
 ```bash
-docker compose up -d caddy revel_postgres
-docker compose --profile observability up -d redis-exporter blackbox-exporter alloy clamav
+docker compose up -d
 ```
 
-`up -d` recreates only the containers whose image changed. The Postgres container restarts, and PgBouncer reconnects.
+`up -d` starts only the services in `COMPOSE_PROFILES` and recreates only the containers whose image changed. The Postgres container restarts, and PgBouncer reconnects.
 Caddy needs no extra reload: the new container reads the same Caddyfile.
 
 ```bash
@@ -163,7 +162,7 @@ docker compose logs revel_postgres | grep -i 'collation'
 
 - If `datcollversion` equals `actual` for all rows, the sort order is the same. Continue.
 - If they differ, PostgreSQL prints a warning at each connection. Do this before the reboot:
-  1. Stop `web`, `celery_default` and `beat` (`docker compose stop web celery_default beat`).
+  1. Stop every service that writes to the database: `docker compose stop web celery_default beat post_deploy telegram` (name only the services that `docker compose ps` lists). Stop any other client of the database too.
   2. Run `REINDEX DATABASE <db>;` in each affected database. It takes locks. Time it in the demo rehearsal first and write the time in the PR.
   3. Run `ALTER DATABASE <db> REFRESH COLLATION VERSION;` in each affected database.
   4. Start the services again (`docker compose up -d`).
@@ -172,7 +171,7 @@ docker compose logs revel_postgres | grep -i 'collation'
 
 Rollback:
 
-- Before `ALTER EXTENSION`: set the image back to `postgis/postgis:17-3.5` in `docker-compose.yml` and run `docker compose up -d revel_postgres`. The data directory is compatible.
+- Before `ALTER EXTENSION`: set the image back to `postgis/postgis:17-3.5` in `docker-compose.yml` and run `docker compose up -d revel_postgres`. The data directory is compatible. If you already ran `REINDEX` and `REFRESH COLLATION VERSION`, run both again after you go back to 17-3.5, because glibc changes again.
 - After `ALTER EXTENSION`: do not go back to 17-3.5. The database objects are on 3.7. Restore the dump from step 1 into a fresh volume with the old image instead. This is a long outage. Ask the lead first.
 - Caddy: set the image back to `caddy:2.11.4`, then `docker compose up -d caddy`.
 - Other images: put `latest` back for that service and run `docker compose up -d <service>`.
@@ -210,8 +209,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://<FRONTEND_DOMAIN>/login       
 
 Then:
 
-1. Open Grafana. Check that Prometheus targets are up (`redis-exporter`, `blackbox-exporter`, `node_exporter`, `alloy`).
-2. Check the `clamav` container is healthy and that an upload still passes the scan (`docker compose logs --tail=20 clamav`).
+1. Open Grafana or Prometheus. Check that the targets of the jobs `redis`, `node`, `alloy` and `healthcheck` are up (the `healthcheck` job runs through `blackbox-exporter`).
+2. If prod runs the `antivirus` profile, check that the `clamav` container is healthy (`docker compose logs --tail=20 clamav`).
 3. Check `docker compose logs --tail=30 canary`. A single `502` right after `canary_starting` is a known, harmless start-up race. A second failure is not.
 4. Expire the silence: `docker compose exec alertmanager amtool silence expire --alertmanager.url=http://localhost:9093 $(docker compose exec -T alertmanager amtool silence query -q --alertmanager.url=http://localhost:9093)`.
 

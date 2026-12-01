@@ -24,7 +24,7 @@ Notes:
 
 - Hetzner firewalls drop all inbound traffic that no rule admits. Outbound traffic stays open.
 - The firewall runs outside the host. Docker does not bypass it, unlike `ufw`.
-- Caddy publishes only `443/tcp` (`docker-compose.yml`, `caddy.ports`). HTTP/3 (UDP 443) is not published, so no UDP rule is needed.
+- Caddy publishes `80/tcp` and `443/tcp` only (`docker-compose.yml`, `caddy.ports`). HTTP/3 (UDP 443) is not published, so no UDP rule is needed.
 - Do not write the owner's IP addresses in this repository. Keep them in the `OWNER_SSH_SOURCES` variable on your own machine.
 
 ### Why port 80 stays open to everyone (option A)
@@ -119,7 +119,7 @@ After step 3, check that a new SSH session works and that the site answers throu
 ```bash
 # From a machine that is not in the SSH sources and not Cloudflare:
 curl -sS -m 5 -o /dev/null -w '%{http_code}\n' https://<SERVER_IP>/ -k   # expect a timeout
-curl -sS -m 5 -o /dev/null -w '%{http_code}\n' http://<SERVER_IP>/        # expect 308 or similar
+curl -sS -m 5 -o /dev/null -w '%{http_code}\n' http://<SERVER_IP>/        # expect any HTTP response, not a timeout
 
 # Through Cloudflare:
 curl -sS -o /dev/null -w '%{http_code}\n' https://<FRONTEND_DOMAIN>/      # expect 200
