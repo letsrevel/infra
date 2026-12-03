@@ -190,7 +190,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${WEBHOOKS_MEM_LIMIT:-1g}
+          memory: ${WEBHOOKS_MEM_LIMIT:-2g}
           cpus: ${WEBHOOKS_CPU_LIMIT:-1.0}
 
   beat:

@@ -44,12 +44,16 @@ resolve_images() {
 }
 resolve_images
 
-# pin_notice: print a note when the backend does not follow `latest`, so that a
-# deploy without a tag that stays on the pin ("No new images") is not a surprise.
+# pin_notice: print a note when the backend or the frontend does not follow `latest`,
+# so that a deploy without a tag that stays on the pin ("No new images") is not a surprise.
 pin_notice() {
     case "$IMAGE_BACKEND" in
         *:latest) ;;
         *) echo -e "${YELLOW:-}Note: the backend is pinned to ${IMAGE_BACKEND##*:} (REVEL_TAG). To follow latest again, deploy with the tag 'latest'.${NC:-}" ;;
+    esac
+    case "$IMAGE_FRONTEND" in
+        *:latest) ;;
+        *) echo -e "${YELLOW:-}Note: the frontend is pinned to ${IMAGE_FRONTEND##*:} (REVEL_FRONTEND_TAG). A deploy with a second tag changes it.${NC:-}" ;;
     esac
 }
 
@@ -97,6 +101,18 @@ use_backend_tag() {
     resolve_images
 }
 
+# use_frontend_tag <tag>: the same for the frontend image (REVEL_FRONTEND_TAG).
+# Call it after use_backend_tag, which takes the rotation lock for the run. It does
+# not write .env: call save_frontend_tag after the pull succeeds.
+use_frontend_tag() {
+    if ! valid_tag "$1"; then
+        echo "Invalid frontend image tag: '$1' (use letters, digits, _ . -; for example 2.41.0)." >&2
+        return 1
+    fi
+    export REVEL_FRONTEND_TAG="$1"
+    resolve_images
+}
+
 # lock_rotation: take the lock that rotate.py holds while it changes .env
 # (rotation/state.lock, flock), and keep it until this script exits. A tagged
 # deploy writes .env, so it must not run during a rotation: one write would undo
@@ -125,12 +141,23 @@ lock_rotation() {
 # matches the `.env.bak.*` rule in .gitignore, so a copy that an interrupt leaves
 # behind is never committed.
 save_backend_tag() {
+    _save_env_tag REVEL_TAG "$1"
+}
+
+# save_frontend_tag <tag>: the same for REVEL_FRONTEND_TAG.
+save_frontend_tag() {
+    _save_env_tag REVEL_FRONTEND_TAG "$1"
+}
+
+# _save_env_tag <KEY> <tag>: replace the first KEY= line of ./.env (drop any later
+# ones), or append it, as described for save_backend_tag.
+_save_env_tag() {
     local tmp=".env.bak.revel-tag.$$"
     cp -p .env "$tmp"
-    awk -v tag="$1" '
-        /^[[:space:]]*(export[[:space:]]+)?REVEL_TAG[[:space:]]*=/ { if (!done) { print "REVEL_TAG=" tag; done = 1 }; next }
+    awk -v key="$1" -v tag="$2" '
+        $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "[[:space:]]*=" { if (!done) { print key "=" tag; done = 1 }; next }
         { print }
-        END { if (!done) print "REVEL_TAG=" tag }
+        END { if (!done) print key "=" tag }
     ' .env > "$tmp" || { rm -f "$tmp"; return 1; }
     mv "$tmp" .env
 }

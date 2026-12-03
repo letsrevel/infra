@@ -1,0 +1,29 @@
+# revelctl CLI: unit tests (no ssh, no docker, no network: everything external is faked).
+name: revelctl
+
+on:
+  pull_request:
+    paths:
+      - "bin/**"
+      - "deploy-rollout.sh"
+      - ".github/workflows/revelctl.yml"
+  push:
+    branches: [main]
+    paths:
+      - "bin/**"
+      - "deploy-rollout.sh"
+      - ".github/workflows/revelctl.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  revelctl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10" # the oldest interpreter the tool supports
+      - name: Unit tests
+        run: python3 -m unittest bin/test_revelctl.py

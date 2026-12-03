@@ -1,0 +1,686 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+"""revelctl: deploy, back up and inspect the Revel stacks over ssh. Stdlib only.
+
+    bin/revelctl status [--demo] [--no-migrations]
+    bin/revelctl history [--demo] [-n 20]
+    bin/revelctl backup [--demo] [--keep 14]
+    bin/revelctl deploy --be 3.2.0 [--fe 2.41.0] [--dry-run] [--yes] [--keep 14] [--demo]
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+SERVICES = ["web", "celery_default", "celery_webhooks", "beat", "telegram", "frontend"]
+BE_REPO, FE_REPO = "revel", "revel-frontend"
+IMAGE_PREFIX = "ghcr.io/letsrevel/"
+KEEP_IMAGES = 3
+# fullmatch, ASCII digits only: "$" would accept a trailing newline, and \d accepts non-ASCII digits.
+TAG_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?")
+HISTORY_FILE = "deploy-history.jsonl"
+DUMP_CMD = "docker exec revel_postgres sh -c 'pg_dump -Fc -U \"$POSTGRES_USER\" \"$POSTGRES_DB\"'"
+RESTORE_LIST_CMD = "docker exec -i revel_postgres pg_restore -l"
+MIGRATE_CHECK = "docker compose run --rm --no-deps -T post_deploy python manage.py migrate --check"
+MIGRATE_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.py migrate --plan"
+ENV_GREP = "grep -E '^[[:space:]]*(export[[:space:]]+)?REVEL_(FRONTEND_)?TAG[[:space:]]*=' .env"
+# deploy-rollout.sh takes a frontend tag only since infra#102; an older copy ignores it.
+FE_PIN_PROBE = "grep -qF 'frontend_tag' deploy-rollout.sh"
+
+
+class CtlError(Exception):
+    """A user-facing failure. `code` is the process exit code."""
+
+    def __init__(self, msg: str, code: int = 1):
+        super().__init__(msg)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Target:
+    name: str
+    host: str
+    path: str
+    supports_fe_pin: bool
+
+
+PROD = Target("prod", "revel", "infra", True)
+DEMO = Target("demo", "personal", "infra/revel", False)
+
+
+@dataclass
+class Result:
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+
+
+class Runner:
+    """The only place that starts local processes. Argv lists, never a shell."""
+
+    def run(self, argv: list[str], *, input_file: Optional[str] = None, stdout_file: Any = None,
+            check: bool = False, stream: bool = False) -> Result:
+        stdin = open(input_file, "rb") if input_file else None
+        try:
+            if stream:
+                proc = subprocess.run(argv, stdin=stdin)
+                res = Result(proc.returncode)
+            else:
+                proc = subprocess.run(argv, stdin=stdin, stdout=stdout_file or subprocess.PIPE,
+                                      stderr=subprocess.PIPE)
+                out = b"" if stdout_file else (proc.stdout or b"")
+                res = Result(proc.returncode, out.decode(errors="replace"),
+                             (proc.stderr or b"").decode(errors="replace"))
+        finally:
+            if stdin:
+                stdin.close()
+        if check and res.returncode != 0:
+            raise CtlError(f"command failed (exit {res.returncode}): {argv[0]}")
+        return res
+
+
+class Registry:
+    """Anonymous GHCR manifest lookup. Returns the digest or None when the tag is missing."""
+
+    ACCEPT = ", ".join([
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+        "application/vnd.oci.image.manifest.v1+json",
+    ])
+
+    def digest(self, repo: str, tag: str) -> Optional[str]:
+        token_url = f"https://ghcr.io/token?scope=repository:letsrevel/{repo}:pull"
+        with urllib.request.urlopen(token_url, timeout=15) as resp:
+            token = json.load(resp)["token"]
+        req = urllib.request.Request(
+            f"https://ghcr.io/v2/letsrevel/{repo}/manifests/{tag}", method="HEAD",
+            headers={"Authorization": f"Bearer {token}", "Accept": self.ACCEPT})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.headers.get("Docker-Content-Digest")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
+
+
+@dataclass
+class Ctx:
+    runner: Runner
+    registry: Registry
+    target: Target
+    backup_root: str
+    input_fn: Callable[[str], str] = input
+    is_tty: Callable[[], bool] = lambda: sys.stdin.isatty()
+    which: Callable[[str], Optional[str]] = shutil.which
+    now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc)
+    out: Any = field(default=None)
+
+
+# ---------------------------------------------------------------- helpers
+
+def parse_tag(raw: str) -> str:
+    tag = raw[1:] if raw.startswith("v") else raw
+    if raw == "latest":
+        raise CtlError("Refusing 'latest': a deploy must pin a version, for example 3.2.0.", 2)
+    if not TAG_RE.fullmatch(tag):
+        raise CtlError(f"Bad tag '{raw}': use a version like 3.2.0 or v3.2.0.", 2)
+    return tag
+
+
+def remote_argv(target: Target, cmd: str) -> list[str]:
+    """ssh argv. `cmd` must already be quoted by the caller where it holds values."""
+    return ["ssh", target.host, f"cd {shlex.quote(target.path)} && {cmd}"]
+
+
+def rrun(ctx: Ctx, cmd: str, **kw: Any) -> Result:
+    return ctx.runner.run(remote_argv(ctx.target, cmd), **kw)
+
+
+def tag_env(tag: str) -> str:
+    return "REVEL_TAG=" + shlex.quote(tag)
+
+
+def short_id(image_id: str) -> str:
+    return image_id.removeprefix("sha256:")[:12]
+
+
+def digest_of(digests: list[str], repo: str) -> Optional[str]:
+    for d in digests:
+        if d.startswith(f"{IMAGE_PREFIX}{repo}@"):
+            return d.split("@", 1)[1]
+    return None
+
+
+# ---------------------------------------------------------------- status
+
+def parse_ps(text: str) -> list[dict]:
+    text = text.strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, list) else [data]
+    except json.JSONDecodeError:
+        rows = []
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        return rows
+
+
+def _last_line(text: str, limit: int = 200) -> str:
+    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    return lines[-1][:limit] if lines else "no error output"
+
+
+def read_env_tags(ctx: Ctx) -> dict[str, str]:
+    """Reads only the two REVEL_*TAG keys from .env. Never reads or prints the rest."""
+    res = rrun(ctx, ENV_GREP)
+    if res.returncode not in (0, 1):
+        raise CtlError(f"Cannot read the tags on the host (exit {res.returncode}): {_last_line(res.stderr)}")
+    tags: dict[str, str] = {}
+    for line in res.stdout.splitlines():
+        key, _, val = re.sub(r"^\s*(export\s+)?", "", line).partition("=")
+        if (key := key.strip()) in ("REVEL_TAG", "REVEL_FRONTEND_TAG"):
+            tags[key] = val.split("#")[0].strip().strip("'\"")
+    return tags
+
+
+def collect_services(ctx: Ctx) -> dict[str, dict]:
+    """service -> {state, image, image_id, digest}. Read-only docker calls."""
+    res = rrun(ctx, "docker compose ps -a --format json")
+    if res.returncode != 0:
+        raise CtlError(f"docker compose ps failed (exit {res.returncode}): {_last_line(res.stderr)}")
+    rows = [r for r in parse_ps(res.stdout) if r.get("Service") in SERVICES and r.get("ID")]
+    info: dict[str, dict] = {}
+    if not rows:
+        return info
+    rows.sort(key=lambda r: r.get("State") != "running")  # stable: running containers first
+    ins = rrun(ctx, "docker inspect --format '{{.Id}} {{.Config.Image}} {{.Image}}' "
+                    + " ".join(shlex.quote(r["ID"]) for r in rows))
+    parsed = [ln.split() for ln in ins.stdout.strip().splitlines()]
+    image_ids: list[str] = []
+    for row in rows:
+        if row["Service"] in info:
+            continue
+        match = next((p for p in parsed if len(p) >= 3 and p[0].startswith(row["ID"])), None)
+        if match is None:
+            continue
+        info[row["Service"]] = {"state": row.get("State", "?"), "image": match[1], "image_id": match[2],
+                                "digest": None}
+        image_ids.append(match[2])
+    if image_ids:
+        img = rrun(ctx, "docker image inspect --format '{{.Id}} {{json .RepoDigests}}' "
+                        + " ".join(shlex.quote(i) for i in dict.fromkeys(image_ids)))
+        by_id: dict[str, list[str]] = {}
+        for line in img.stdout.strip().splitlines():
+            iid, _, js = line.partition(" ")
+            try:
+                by_id[iid] = json.loads(js) or []
+            except json.JSONDecodeError:
+                by_id[iid] = []
+        for svc, d in info.items():
+            repo = FE_REPO if svc == "frontend" else BE_REPO
+            d["digest"] = digest_of(by_id.get(d["image_id"], []), repo)
+    return info
+
+
+def migrations_state(ctx: Ctx, tag: str) -> str:
+    rc = rrun(ctx, f"{tag_env(tag)} {MIGRATE_CHECK}").returncode
+    return {0: "none", 1: "pending"}.get(rc, "unknown")
+
+
+def cmd_status(ctx: Ctx, args: argparse.Namespace) -> int:
+    tags = read_env_tags(ctx)
+    services = collect_services(ctx)
+    print(f"Target: {ctx.target.name} ({ctx.target.host}:{ctx.target.path})")
+    print(f"REVEL_TAG={tags.get('REVEL_TAG', '(not set)')}")
+    print(f"REVEL_FRONTEND_TAG={tags.get('REVEL_FRONTEND_TAG', '(not set)')}")
+    for svc in SERVICES:
+        d = services.get(svc)
+        if not d:
+            print(f"  {svc:<16} not found")
+            continue
+        print(f"  {svc:<16} {d['state']:<10} {d['image']}  id={short_id(d['image_id'])}  "
+              f"digest={d['digest'] or '-'}")
+    if not args.no_migrations:
+        web = services.get("web", {})
+        image = web.get("image") if web.get("state") == "running" else None
+        running = image_tag(image)
+        print("Pending migrations (running web image): "
+              + (migrations_state(ctx, running) if _version(running.removeprefix("v") if running else None)
+                 else f"unknown (no running web image with a version tag: {image or 'web not running'})"))
+    return 0
+
+
+# ---------------------------------------------------------------- history
+
+def cmd_history(ctx: Ctx, args: argparse.Namespace) -> int:
+    res = rrun(ctx, f"{{ test -f {HISTORY_FILE} || exit 3; tail -n {int(args.n)} {HISTORY_FILE}; }}")
+    if res.returncode == 3:
+        print("No deploys recorded yet.")
+        return 0
+    if res.returncode != 0:
+        raise CtlError(f"Cannot read the history on the host (exit {res.returncode}): {_last_line(res.stderr)}")
+    rows = []
+    for line in res.stdout.splitlines():
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    if not rows:
+        print("No deploys recorded yet.")
+        return 0
+    cols = ["time", "who", "be", "fe", "previous_be", "previous_fe", "migrations", "rollback", "backup", "result"]
+    table = [cols] + [[str(r.get(c) if r.get(c) is not None else "-") for c in cols] for r in rows]
+    widths = [max(len(row[i]) for row in table) for i in range(len(cols))]
+    for row in table:
+        print("  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip())
+    return 0
+
+
+# ---------------------------------------------------------------- backup
+
+def _toc_check(ctx: Ctx, path: str) -> Optional[str]:
+    """Lists the dump TOC. Returns None on success or the last stderr line of the failed check."""
+    reason = None
+    if ctx.which("pg_restore"):
+        res = ctx.runner.run(["pg_restore", "-l", path])
+        if res.returncode == 0 and res.stdout.strip():
+            return None
+        reason = _last_line(res.stderr)  # a local failure may be a version mismatch: try the container
+    res = ctx.runner.run(["ssh", ctx.target.host, RESTORE_LIST_CMD], input_file=path)
+    if res.returncode == 0 and res.stdout.strip():
+        return None
+    return _last_line(res.stderr) if res.stderr.strip() or reason is None else reason
+
+
+def _verify_dump(ctx: Ctx, path: str, rc: int) -> Optional[str]:
+    """Returns a failure reason, or None when the dump looks good."""
+    if rc != 0:
+        return f"pg_dump exited with {rc}"
+    if os.path.getsize(path) <= 0:
+        return "dump is empty"
+    with open(path, "rb") as fh:
+        if fh.read(5) != b"PGDMP":
+            return "dump has no PGDMP header"
+    toc_err = _toc_check(ctx, path)
+    if toc_err is not None:
+        return f"pg_restore could not list the dump ({toc_err})"
+    return None
+
+
+def _apply_retention(directory: str, keep: int, new: str) -> None:
+    """Keep the new dump and the keep-1 newest others. Newest by the UTC time in the file name, then
+    by mtime, so a clock that moved back cannot keep an old file or remove the new one."""
+    others = [os.path.join(directory, f) for f in os.listdir(directory)
+              if f.endswith(".dump") and os.path.join(directory, f) != new]
+
+    def age_key(path: str) -> tuple:
+        m = re.search(r"_(\d{8}T\d{6}Z)\.dump$", path)
+        return (m[1] if m else "", os.path.getmtime(path))
+    others.sort(key=age_key, reverse=True)
+    for old in others[keep - 1:]:
+        os.remove(old)
+
+
+def run_backup(ctx: Ctx, be_label: str, keep: int) -> str:
+    """Dumps the database to this machine. Returns the path or raises CtlError."""
+    directory = os.path.join(ctx.backup_root, ctx.target.name)
+    os.makedirs(directory, exist_ok=True)
+    os.chmod(directory, 0o700)
+    stamp = ctx.now().strftime("%Y%m%dT%H%M%SZ")
+    label = re.sub(r"[^A-Za-z0-9.-]", "_", be_label)
+    path = os.path.join(directory, f"{ctx.target.name}_pre_{label}_{stamp}.dump")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise CtlError(f"A backup with this name already exists: {path}; wait a second and retry.")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            res = ctx.runner.run(["ssh", ctx.target.host, DUMP_CMD], stdout_file=fh)
+        reason = _verify_dump(ctx, path, res.returncode)
+    except BaseException:
+        _remove_quiet(path)
+        raise
+    if reason:
+        _remove_quiet(path)
+        raise CtlError(f"Backup failed: {reason}.")
+    _apply_retention(directory, keep, path)
+    return path
+
+
+def _remove_quiet(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def cmd_backup(ctx: Ctx, args: argparse.Namespace) -> int:
+    path = run_backup(ctx, "manual", args.keep)
+    print(f"Backup written: {path}")
+    return 0
+
+
+# ---------------------------------------------------------------- deploy
+
+def check_registry(ctx: Ctx, be: str, fe: Optional[str]) -> dict[str, Optional[str]]:
+    digests: dict[str, Optional[str]] = {}
+    for key, repo, tag in (("be", BE_REPO, be), ("fe", FE_REPO, fe)):
+        if tag is None:
+            digests[key] = None
+            continue
+        try:
+            digest = ctx.registry.digest(repo, tag)
+        except (urllib.error.URLError, OSError, KeyError, ValueError) as exc:
+            raise CtlError(f"Cannot check ghcr.io/letsrevel/{repo}:{tag}: {exc}", 2)
+        if digest is None:
+            raise CtlError(f"Tag not found: ghcr.io/letsrevel/{repo}:{tag}", 2)
+        digests[key] = digest
+    return digests
+
+
+def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, keep: int,
+               rollback: bool | str = False, reason: Optional[str] = None, previous: Optional[str] = None) -> None:
+    t = ctx.target
+    print(f"Target:   {t.name} ({t.host}:{t.path})")
+    print(f"Backend:  {tags.get('REVEL_TAG', '?')} -> {be} ({digests['be']})")
+    cur_fe = tags.get("REVEL_FRONTEND_TAG") or "latest"
+    if fe:
+        print(f"Frontend: {cur_fe} -> {fe} ({digests['fe']})")
+    elif cur_fe == "latest":
+        print("Frontend: follows latest: the rollout ships a newer image if one was published")
+    else:
+        print(f"Frontend: stays on {cur_fe} (not changed)")
+    if rollback is True:
+        print("Rollback: target is older than the running backend; a backup runs first.")
+    elif rollback == "unknown":
+        print(f"Version order unknown ({reason or 'running: ' + (previous or 'not set')}); a backup runs first.")
+    print("Pending migrations: checked after confirmation; a backup runs first if any are pending.")
+    print(f"Prune: keeps the newest {KEEP_IMAGES} images per repository, plus the previous and new "
+          f"running images. Backups kept: {keep}.")
+
+
+def confirm(ctx: Ctx, yes: bool) -> None:
+    if yes:
+        return
+    if not ctx.is_tty():
+        raise CtlError("No terminal to confirm on. Use --yes to deploy without a prompt.", 2)
+    if ctx.input_fn("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
+        raise CtlError("Aborted.", 1)
+
+
+def _version(tag: Optional[str]) -> Optional[tuple]:
+    if not tag or not TAG_RE.fullmatch(tag):
+        return None
+    return tuple(int(x) for x in tag.split("-", 1)[0].split("."))
+
+
+def is_rollback(previous: Optional[str], target: str) -> bool | str:
+    """False: target same or newer. True: older. "unknown": the order cannot be told."""
+    previous = previous[1:] if previous and previous.startswith("v") else previous
+    target = target[1:] if target.startswith("v") else target
+    if previous == target:
+        return False
+    prev, new = _version(previous), _version(target)
+    if prev is None or new is None or (prev == new and ("-" in previous or "-" in target)):
+        return "unknown"
+    return new < prev
+
+
+def image_tag(image: Optional[str]) -> Optional[str]:
+    """The tag of 'repo:tag'. None when there is no tag or the image is a digest form."""
+    if not image or "@" in image:
+        return None
+    return image.rsplit("/", 1)[-1].partition(":")[2] or None
+
+
+def running_be(tags: dict, before: dict) -> tuple[Optional[str], Optional[str]]:
+    """(previous version, reason the order is unknown). Known only when the running web image has a
+    version tag and .env is unset or agrees with it."""
+    env, image = tags.get("REVEL_TAG"), before.get("web", {}).get("image")
+    img = image_tag(image)
+    strip = lambda t: t[1:] if t and t.startswith("v") else t
+    if not _version(strip(img)) or (env and strip(env) != strip(img)):
+        return env or img, f".env: {env or 'not set'}, running image: {image or 'unknown'}"
+    return env or img, None
+
+
+def rollback_notice(rollback: bool | str, previous: Optional[str], reason: Optional[str] = None) -> Optional[str]:
+    if rollback is True:
+        return "Target is older than the running backend: the schema may be ahead of this code; a backup runs first."
+    if rollback == "unknown" and reason:
+        return f"Cannot tell if the target is older than the running backend ({reason}); a backup runs first."
+    if rollback == "unknown":
+        return (f"Cannot tell if the target is older than the running backend ({previous or 'not set'}); "
+                "a backup runs first.")
+    return None
+
+
+def check_target_migrations(ctx: Ctx, be: str) -> str:
+    res = rrun(ctx, f"{tag_env(be)} {MIGRATE_CHECK}")
+    if res.returncode == 0:
+        return "none"
+    if res.returncode == 1:
+        plan = rrun(ctx, f"{tag_env(be)} {MIGRATE_PLAN}")
+        print("Pending migrations:")
+        print(plan.stdout.rstrip())
+        return "pending"
+    print(f"Cannot tell if migrations are pending (exit {res.returncode}); treating as pending.")
+    return "unknown"
+
+
+def write_history(ctx: Ctx, record: dict) -> None:
+    line = json.dumps(record, separators=(",", ":"))
+    res = rrun(ctx, f"printf '%s\\n' {shlex.quote(line)} >> {HISTORY_FILE}")
+    if res.returncode != 0:
+        print(f"Warning: could not write {HISTORY_FILE} on the host.", file=sys.stderr)
+
+
+def prune_images(ctx: Ctx, protected: set[str]) -> None:
+    res = rrun(ctx, "docker image ls --format '{{.Repository}} {{.Tag}} {{.ID}} {{.CreatedAt}}'")
+    for repo in (BE_REPO, FE_REPO):
+        seen: dict[str, str] = {}
+        for line in res.stdout.splitlines():
+            parts = line.split(None, 3)
+            if len(parts) == 4 and parts[0] == IMAGE_PREFIX + repo:
+                seen.setdefault(short_id(parts[2]), parts[3])
+        newest = sorted(seen, key=lambda i: seen[i], reverse=True)[:KEEP_IMAGES]
+        for iid in seen:
+            if iid in newest or iid in protected:
+                continue
+            rm = rrun(ctx, f"docker image rm {shlex.quote(iid)}")
+            if rm.returncode != 0:
+                first = (rm.stderr.strip().splitlines() or ["no error output"])[0][:200]
+                print(f"Warning: could not remove image {iid}: {first}", file=sys.stderr)
+
+
+SSH_LOST = 255  # ssh exit status when the connection fails or drops
+
+
+def rollout_interrupted_hint(ctx: Ctx, be: str, fe: Optional[str]) -> str:
+    demo = " --demo" if ctx.target.name == "demo" else ""
+    tags = shlex.quote(be) + (f" {shlex.quote(fe)}" if fe else "")
+    return ("The rollout was interrupted. It may have stopped part way on the host. To recover:\n"
+            f"  1. revelctl status{demo}\n"
+            f"  2. on the host ({ctx.target.host}:{ctx.target.path}): ./deploy-rollout.sh deploy {tags}")
+
+
+def backend_unchanged(ctx: Ctx, record: dict, before: dict, planned: tuple) -> bool:
+    """Read .env and the running web image again. On a change since the plan (or a failed read),
+    print why, write an aborted history line and return False."""
+    try:
+        now = collect_services(ctx)
+        same = (running_be(read_env_tags(ctx), now) == planned
+                and now.get("web", {}).get("image_id") == before.get("web", {}).get("image_id"))
+        result = None if same else "aborted: backend changed"
+    except CtlError as exc:
+        print(str(exc), file=sys.stderr)
+        result = "aborted: recheck failed"
+    if result is None:
+        return True
+    if result == "aborted: backend changed":
+        print("The running backend changed since the plan (another deploy?). "
+              "Nothing rolled out; run the deploy again.", file=sys.stderr)
+    else:
+        print("Cannot read the running backend again. Nothing rolled out.", file=sys.stderr)
+    record["result"] = result
+    write_history(ctx, record)
+    return False
+
+
+def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
+    be = parse_tag(args.be)
+    fe = parse_tag(args.fe) if args.fe else None
+    if fe and not ctx.target.supports_fe_pin:
+        raise CtlError("The demo deploy script cannot pin the frontend yet: it needs the same "
+                       "deploy-rollout.sh change in the demo repo. Deploy the backend only.", 2)
+    digests = check_registry(ctx, be, fe)
+    if fe and rrun(ctx, FE_PIN_PROBE).returncode != 0:
+        raise CtlError("The deploy-rollout.sh on the host cannot pin the frontend yet: pull the infra "
+                       "repo on the host first, or deploy the backend only.", 2)
+    tags = read_env_tags(ctx)
+    before = collect_services(ctx)
+    previous, reason = running_be(tags, before)
+    rollback = "unknown" if reason else is_rollback(previous, be)
+    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, previous)
+    if args.dry_run:
+        print("Dry run: nothing changed.")
+        return 0
+    confirm(ctx, args.yes)
+
+    record: dict[str, Any] = {
+        "time": ctx.now().strftime("%Y-%m-%dT%H:%M:%SZ"), "who": os.environ.get("USER") or "unknown",
+        "target": ctx.target.name, "be": be, "fe": fe, "be_digest": digests["be"],
+        "fe_digest": digests["fe"], "previous_be": tags.get("REVEL_TAG"),
+        "previous_be_image": image_tag(before.get("web", {}).get("image")),
+        "previous_fe": tags.get("REVEL_FRONTEND_TAG"),
+        "previous_be_digest": before.get("web", {}).get("digest"),
+        "previous_fe_digest": before.get("frontend", {}).get("digest"), "migrations": "unknown",
+        "rollback": rollback, "backup": None,
+        "result": "ok"}
+
+    if rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
+        raise CtlError("Pull of the backend image failed. No rollout done.")
+    record["migrations"] = check_target_migrations(ctx, be)
+    if not backend_unchanged(ctx, record, before, (previous, reason)):
+        return 1
+    if note := rollback_notice(rollback, previous, reason):
+        print(note)
+    if record["migrations"] != "none" or rollback is not False:
+        try:
+            record["backup"] = run_backup(ctx, be, args.keep)
+            print(f"Backup written: {record['backup']}")
+        except CtlError as exc:
+            print(str(exc), file=sys.stderr)
+            record["result"] = "aborted: backup failed"
+            write_history(ctx, record)
+            return 1
+        if not backend_unchanged(ctx, record, before, (previous, reason)):
+            return 1
+
+    cmd = f"./deploy-rollout.sh deploy {shlex.quote(be)}" + (f" {shlex.quote(fe)}" if fe else "")
+    try:
+        rc = rrun(ctx, cmd, stream=True).returncode
+    except KeyboardInterrupt:
+        rc = None
+    if rc is None or rc == SSH_LOST:
+        record["result"] = "interrupted"
+        write_history(ctx, record)
+        print(rollout_interrupted_hint(ctx, be, fe), file=sys.stderr)
+        return 130 if rc is None else rc
+    if rc != 0:
+        record["result"] = f"rollout failed (exit {rc})"
+    try:
+        after = collect_services(ctx)
+    except CtlError as exc:
+        print(f"Warning: cannot read the running images after the rollout: {exc}", file=sys.stderr)
+        after = {}
+    # be_digest/fe_digest name what was deployed; after a failed rollout, record what runs separately.
+    for key, svc in (("be_digest", "web"), ("fe_digest", "frontend")):
+        if svc in after and after[svc]["digest"]:
+            record[key if rc == 0 else f"running_{key}"] = after[svc]["digest"]
+    write_history(ctx, record)
+    known = "web" in before and "web" in after and ("frontend" in before) == ("frontend" in after)
+    if rc == 0 and not known:
+        print("Warning: image prune skipped: the running images are unknown.", file=sys.stderr)
+    elif rc == 0:
+        protected = {short_id(d["image_id"]) for snap in (before, after) for s, d in snap.items()
+                     if s in ("web", "frontend")}
+        prune_images(ctx, protected)
+    print(f"Deploy result: {record['result']}")
+    return rc
+
+
+# ---------------------------------------------------------------- cli
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="revelctl", description="Deploy, back up and inspect Revel stacks.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def add(name: str, help_: str) -> argparse.ArgumentParser:
+        sp = sub.add_parser(name, help=help_)
+        sp.add_argument("--demo", action="store_true", help="use the demo host instead of prod")
+        return sp
+
+    st = add("status", "show running images, tags and pending migrations")
+    st.add_argument("--no-migrations", action="store_true", help="skip the migration check")
+    hi = add("history", "show recent deploys")
+    hi.add_argument("-n", type=_positive, default=20, help="number of lines (default 20)")
+    bk = add("backup", "dump the database to this machine")
+    bk.add_argument("--keep", type=_positive, default=14, help="dumps to keep (default 14)")
+    dp = add("deploy", "deploy pinned versions")
+    dp.add_argument("--be", required=True, help="backend tag, for example 3.2.0")
+    dp.add_argument("--fe", help="frontend tag (prod only)")
+    dp.add_argument("--dry-run", action="store_true", help="show the plan and stop")
+    dp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    dp.add_argument("--keep", type=_positive, default=14, help="dumps to keep (default 14)")
+    return p
+
+
+def _positive(raw: str) -> int:
+    val = int(raw)
+    if val < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return val
+
+
+COMMANDS = {"status": cmd_status, "history": cmd_history, "backup": cmd_backup, "deploy": cmd_deploy}
+
+
+def main(argv: Optional[list[str]] = None, *, runner: Optional[Runner] = None,
+         registry: Optional[Registry] = None, **ctx_kw: Any) -> int:
+    args = build_parser().parse_args(argv)
+    root = ctx_kw.pop("backup_root", None) or os.environ.get("REVELCTL_BACKUP_DIR") \
+        or os.path.expanduser("~/revel-backups")
+    ctx = Ctx(runner or Runner(), registry or Registry(), DEMO if args.demo else PROD, root, **ctx_kw)
+    try:
+        return COMMANDS[args.cmd](ctx, args)
+    except CtlError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
