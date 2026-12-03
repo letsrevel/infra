@@ -493,7 +493,6 @@ class SuccessTests(RB):
         self.assertEqual(self.out.splitlines()[1].split()[:4], ["t", "me", "rollback", "3.1.0"])
 
 
-
 class ReviewFixTests(RB):
     """Fixes from the self-review: plan text, host-script probe, bad history values."""
 
@@ -581,6 +580,52 @@ class GeneralistFixTests(RB):
         self.assertEqual(code, 2)
         self.assertIn("No terminal to confirm on", self.err)
         self.assert_untouched(runner)
+
+
+class DeltaReviewTests(RB):
+    """Fixes from the generalist delta review (052a3a2..09e6482)."""
+
+    def test_probe_error_is_not_an_old_script(self):
+        for rc in (2, 255):
+            rules = [("grep -qF 'REVEL_SKIP_POST_DEPLOY'", R(rc, "", "boom"))] + ok_rules()
+            code, runner = self.go(["rollback", "--yes"], rules)
+            self.assertEqual(code, 1)
+            self.assertIn(f"Cannot read deploy-rollout.sh on the host (exit {rc}): boom", self.err)
+            self.assertNotIn("WILL RUN", self.out)
+            self.assert_untouched(runner)
+
+    def test_fe_pin_probe_error_is_an_error(self):
+        rules = [("grep -qF 'frontend_tag'", R(255, "", "ssh down"))] + ok_rules()
+        code, runner = self.go(["rollback", "--be", "3.1.0", "--fe", "2.40.0", "--yes"], rules)
+        self.assertEqual(code, 1)
+        self.assertIn("Cannot read deploy-rollout.sh on the host (exit 255)", self.err)
+        self.assert_untouched(runner)
+
+    def test_old_fe_script_message_names_backend_only_path(self):
+        rules = [("grep -qF 'frontend_tag'", R(1))] + ok_rules()
+        code, _ = self.go(["rollback", "--yes"], rules)
+        self.assertEqual(code, 2)
+        self.assertIn("roll back the backend only with --be and without --fe", self.err)
+
+    def test_unknown_order_plan_says_how_to_run_tasks(self):
+        code, runner = self.go(["rollback", "--be", "3.3.0", "--force", "--yes"], running="latest")
+        self.assertEqual(code, 0, self.err)
+        self.assertIn("The version order is unknown: if the target is newer, run them by hand", self.out)
+        self.assertTrue(runner.find("REVEL_SKIP_POST_DEPLOY=1 ./deploy-rollout.sh deploy 3.3.0"))
+        self.assertEqual(self.history_record(runner)["post_deploy"], "skipped")
+
+    def test_fe_latest_flag_without_be_is_refused(self):
+        code, runner = self.go(["rollback", "--fe", "latest", "--yes"])
+        self.assertEqual(code, 2)
+        self.assertIn("latest", self.err)
+        self.assert_untouched(runner)
+
+    def test_history_records_post_deploy(self):
+        _, runner = self.go(["rollback", "--yes"])
+        self.assertEqual(self.history_record(runner)["post_deploy"], "skipped")
+        rules = [("grep -qF 'REVEL_SKIP_POST_DEPLOY'", R(1))] + ok_rules()
+        _, runner = self.go(["rollback", "--yes"], rules)
+        self.assertEqual(self.history_record(runner)["post_deploy"], "run")
 
 
 if __name__ == "__main__":

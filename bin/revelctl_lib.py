@@ -109,16 +109,31 @@ def format_crossed(found: list[tuple[str, str]]) -> str:
     return "\n".join(f"  {rel}: {why}" for rel, why in found)
 
 
+def post_deploy_mode(rollback: bool | str, can_skip: bool) -> str:
+    """A forced "rollback" to a target that is not older is a roll forward: its post-deploy tasks run,
+    because a later deploy of the same tag sees no image change and runs none. With an unknown order
+    they are skipped (the safe side), and the plan says how to run them by hand."""
+    if rollback is False:
+        return "run"
+    if not can_skip:
+        return "cannot-skip"
+    return "skip-unknown" if rollback == "unknown" else "skip"
+
+
 def plan_lines(source: str, crossed: Optional[list[tuple[str, str]]], post_deploy: str = "skip") -> list[str]:
     """The extra plan lines of a rollback. `crossed` is None when the restore-only check did not run.
     `post_deploy`: "skip"; "cannot-skip" (the host's deploy-rollout.sh does not know the variable);
-    "run" (a forced target that is not older: a roll forward runs its tasks)."""
+    "run" (a forced target that is not older: a roll forward runs its tasks); "skip-unknown" (skipped,
+    but the version order is unknown)."""
     only = "not checked" if crossed is None else ", ".join(rel for rel, _ in crossed) or "none"
     return [f"Rollback: target {source}", f"Restore-only releases: {only}",
             {"skip": "Post-deploy tasks: skipped on rollback (REVEL_SKIP_POST_DEPLOY=1)",
              "cannot-skip": "Post-deploy tasks: WILL RUN: the deploy-rollout.sh on the host cannot skip them "
                             "(an older copy, or the demo)",
-             "run": "Post-deploy tasks: run (the target is not older than the running backend)"}[post_deploy],
+             "run": "Post-deploy tasks: run (the target is not older than the running backend)",
+             "skip-unknown": "Post-deploy tasks: skipped (REVEL_SKIP_POST_DEPLOY=1). The version order is "
+                             "unknown: if the target is newer, run them by hand after the rollback with "
+                             "'docker compose run --rm --no-deps post_deploy'"}[post_deploy],
             "Migrations are never reversed."]
 
 
