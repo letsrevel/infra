@@ -44,12 +44,16 @@ resolve_images() {
 }
 resolve_images
 
-# pin_notice: print a note when the backend does not follow `latest`, so that a
-# deploy without a tag that stays on the pin ("No new images") is not a surprise.
+# pin_notice: print a note when the backend or the frontend does not follow `latest`,
+# so that a deploy without a tag that stays on the pin ("No new images") is not a surprise.
 pin_notice() {
     case "$IMAGE_BACKEND" in
         *:latest) ;;
         *) echo -e "${YELLOW:-}Note: the backend is pinned to ${IMAGE_BACKEND##*:} (REVEL_TAG). To follow latest again, deploy with the tag 'latest'.${NC:-}" ;;
+    esac
+    case "$IMAGE_FRONTEND" in
+        *:latest) ;;
+        *) echo -e "${YELLOW:-}Note: the frontend is pinned to ${IMAGE_FRONTEND##*:} (REVEL_FRONTEND_TAG). A deploy with a second tag changes it.${NC:-}" ;;
     esac
 }
 

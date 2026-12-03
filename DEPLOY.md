@@ -42,7 +42,7 @@ It then runs `migrate --check` for the running backend tag in a throwaway `post_
 4. With `--dry-run` it stops here. A dry run changes nothing on the host.
 5. It asks `Deploy? [y/N]`. `--yes` skips the question. Without a terminal and without `--yes`, it stops.
 6. It pulls the target backend image. This does not change a running container.
-7. It runs `migrate --check` on the target image against the live database. If migrations are pending, or if the check cannot tell, it takes a backup first (see "Backups"). If the backup fails, the deploy stops and nothing is rolled out.
+7. It runs `migrate --check` on the target image against the live database. If migrations are pending, or if the check cannot tell, it takes a backup first (see "Backups"). It also takes a backup when the target is older than the running `REVEL_TAG`, because an older image cannot see that the schema is ahead of it. If the backup fails, the deploy stops and nothing is rolled out.
 8. It runs `./deploy-rollout.sh deploy <be> [<fe>]` on the host. The rollout output shows in your terminal.
 9. It adds one line to `deploy-history.jsonl` on the host.
 10. After a successful rollout, it removes old application images (see "Images kept for rollback").
@@ -52,7 +52,7 @@ The exit code is the exit code of the rollout.
 ### Frontend pin
 
 `--fe 2.41.0` pins the frontend: `deploy-rollout.sh` pulls `revel-frontend:2.41.0` and, after the pull, writes `REVEL_FRONTEND_TAG=2.41.0` to `.env`.
-Without `--fe`, the frontend keeps the `REVEL_FRONTEND_TAG` that `.env` has now.
+Without `--fe`, the frontend keeps the `REVEL_FRONTEND_TAG` that `.env` has now. When `.env` does not set it (or sets `latest`), the frontend follows `latest`: the rollout ships a newer frontend image if one was published, and the plan says so.
 
 The host needs the `deploy-rollout.sh` of this repository from infra#102 or later. With an older copy, `revelctl deploy --fe` stops before it changes anything and asks you to update the infra checkout on the host first.
 The demo uses its own `deploy-rollout.sh`, which cannot pin the frontend yet. `revelctl deploy --demo --fe ...` stops with a message. Deploy the demo backend without `--fe`.
@@ -68,7 +68,8 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 | `target` | `prod` or `demo` |
 | `be`, `fe` | the target tags (`fe` is `null` when the frontend was not pinned) |
 | `be_digest`, `fe_digest` | the digests of the images that run after the rollout |
-| `previous_be`, `previous_fe` | `REVEL_TAG` and `REVEL_FRONTEND_TAG` before the deploy |
+| `previous_be`, `previous_fe` | `REVEL_TAG` and `REVEL_FRONTEND_TAG` before the deploy (empty when `.env` did not set them) |
+| `previous_be_digest`, `previous_fe_digest` | the digests of the images that ran before the deploy |
 | `migrations` | `none`, `pending` or `unknown` |
 | `backup` | the local path of the backup, or `null` |
 | `result` | `ok`, `rollout failed (exit N)` or `aborted: backup failed` |
@@ -86,19 +87,23 @@ A deploy takes a backup when the target has pending migrations. `revelctl backup
 
 ### Restore a dump
 
-A restore replaces the data in the database. Do it on the demo first. On production, do it only with the owner.
+A restore replaces all the data in the database. Do it on the demo first. On production, do it only with the owner.
+In the commands, `<host>` and `<path>` are the ssh host and the path from the table at the top.
 
-1. Stop the services that write to the database:
-   `ssh <host> "cd <path> && docker compose stop web celery_default celery_webhooks beat telegram"`.
-2. Copy the dump into the database container:
+1. Find the backend tag that matches the dump. A deploy takes the dump before it migrates, so the schema is the one of the backend that ran before the deploy, not the tag in the file name (that is the deploy target).
+   Run `revelctl history [--demo]` and find the line whose `backup` is this file. Its `previous_be` is the tag.
+   If `previous_be` is empty or `latest`, read `previous_be_digest` from `deploy-history.jsonl` on the host, then find the version tag with that digest: `ssh <host> "docker image ls --digests ghcr.io/letsrevel/revel"`. If no version tag has that digest, stop and ask the owner.
+2. Stop and remove the containers that use the database. Step 6 creates them again on the right tag:
+   `ssh <host> "cd <path> && docker compose rm -s -f web celery_default celery_webhooks beat telegram"`.
+3. Copy the dump into the database container:
    `cat <dump> | ssh <host> "docker exec -i revel_postgres sh -c 'cat > /tmp/restore.dump'"`.
-3. Restore it into the same database. `--clean --if-exists` drops each object before it is created again:
-   `ssh <host> "docker exec revel_postgres sh -c 'pg_restore --clean --if-exists --no-owner -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" /tmp/restore.dump'"`.
-4. Delete the copy: `ssh <host> "docker exec revel_postgres rm /tmp/restore.dump"`.
-5. Find the backend tag that matches the dump. A deploy takes the dump before it migrates, so the schema is the one of the tag that ran before the deploy: `previous_be` in the history line whose `backup` is this file (`revelctl history [--demo]`). The tag in the file name is the deploy target, not the schema of the dump.
-6. If that tag is not the one that runs now, deploy it: `revelctl deploy [--demo] --be <previous_be>`. The deploy starts the services again.
-   Otherwise start them: `ssh <host> "cd <path> && docker compose up -d --no-deps web celery_default celery_webhooks beat telegram"`.
-7. Check the result: `revelctl status [--demo]` must show no pending migrations.
+4. Replace the database with an empty one, then restore the dump into it. An empty database also removes the tables that newer migrations created:
+   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --force \"\$POSTGRES_DB\" && createdb -U \"\$POSTGRES_USER\" \"\$POSTGRES_DB\" && pg_restore --no-owner -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" /tmp/restore.dump'"`.
+5. Delete the copy: `ssh <host> "docker exec revel_postgres rm /tmp/restore.dump"`.
+6. Set the tag from step 1 in `.env` and start the services on it:
+   `ssh <host> "cd <path> && grep -q '^REVEL_TAG=' .env || echo 'REVEL_TAG=<tag>' >> .env; sed -i 's/^REVEL_TAG=.*/REVEL_TAG=<tag>/' .env && docker compose pull web && docker compose up -d --no-deps web celery_default celery_webhooks beat telegram"`.
+   `web` runs `migrate` when it starts. With the matching tag there is nothing to apply.
+7. Check the result: `revelctl status [--demo]` must show the tag from step 1 and no pending migrations.
 
 The demo may not run every service in these lists. Remove a name that `docker compose` does not know.
 
