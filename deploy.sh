@@ -250,7 +250,9 @@ case $COMMAND in
     backup)
         echo -e "${YELLOW}Creating database backup...${NC}"
         BACKUP_FILE="backup_$(date +%Y%m%d_%H%M%S).sql"
-        docker compose exec -T revel_postgres pg_dump -U "$DB_USER" "$DB_NAME" > "$BACKUP_FILE"
+        # The PG17/PostGIS 3.7 image has no postgis_tiger_geocoder: leave it out, or the dump cannot be restored (infra#109).
+        docker compose exec -T revel_postgres pg_dump --exclude-extension=postgis_tiger_geocoder -N tiger -N tiger_data \
+            -U "$DB_USER" "$DB_NAME" > "$BACKUP_FILE"
         echo -e "${GREEN}✓ Backup created: $BACKUP_FILE${NC}"
         ;;
 

@@ -91,14 +91,14 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 
 - It always takes a backup first.
 - It never reverses migrations. The database keeps its schema.
-- It skips the post-deploy tasks (`REVEL_SKIP_POST_DEPLOY=1` for `deploy-rollout.sh`). The tasks of a newer release must not run against older code.
+- It skips the post-deploy tasks (`REVEL_SKIP_POST_DEPLOY=1` for `deploy-rollout.sh`). The tasks of a newer release must not run against older code. An older `deploy-rollout.sh` on the host, and the demo copy, do not know this variable and run the tasks. `revelctl` checks the script on the host, and the plan then says `Post-deploy tasks: WILL RUN`.
 - It writes a history line with `kind` set to `rollback`.
 
 **The target.** With `--be`, the target is that version. Without `--be`, `revelctl` reads the last 1000 lines of `deploy-history.jsonl` on the host. It takes the newest line with `result` `ok` whose backend is older than the running backend. A rollback line in the history does not confuse this: after you roll back from Y to X, the next `revelctl rollback` goes to the deploy before X. On production, the frontend version of that line is the frontend target. `--fe` overrides it. The demo cannot pin the frontend, so it never uses `--fe` or the frontend of the history. If no line fits, `revelctl` stops and asks for `--be`.
 
 **The order.** The target must be older than the running backend. If it is not, `revelctl` stops and tells you to use `deploy`. If it cannot tell the order, it stops. `--force` goes on in both cases.
 
-**Restore-only releases.** Some releases change the data so that older code cannot read it. A code rollback does not fix this. The backend CHANGELOG marks such a release in its `### Deployment` section with this line:
+**Restore-only releases.** Some releases change the data so that older code cannot read it. A code rollback does not fix this. The backend CHANGELOG marks such a release with this line in its release section. Put it under `### Deployment`. `revelctl` finds the line anywhere in the release section:
 
 ```
 - **Restore-only:** <reason>
@@ -138,9 +138,9 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
 3. Copy the dump into the database container:
    `cat <dump> | ssh <host> "docker exec -i revel_postgres sh -c 'cat > /tmp/restore.dump'"`.
 4. Restore the dump into a new scratch database, `revel_restore`. The live database does not change in this step. The host needs free disk for a second copy of the database:
-   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --if-exists revel_restore && createdb -U \"\$POSTGRES_USER\" -T template0 revel_restore && pg_restore -l /tmp/restore.dump > /tmp/restore.toc && grep -vE \"postgis_tiger_geocoder| tiger | tiger_data \" /tmp/restore.toc > /tmp/restore.list && pg_restore --exit-on-error --single-transaction --no-owner -U \"\$POSTGRES_USER\" -L /tmp/restore.list -d revel_restore /tmp/restore.dump'"`.
+   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --if-exists revel_restore && createdb -U \"\$POSTGRES_USER\" -T template0 revel_restore && pg_restore -l /tmp/restore.dump > /tmp/restore.toc && grep -vE \"postgis_tiger_geocoder|SCHEMA - (tiger|tiger_data) |^[0-9]+; [0-9]+ [0-9]+ [A-Z][A-Z ]* (tiger|tiger_data) \" /tmp/restore.toc > /tmp/restore.list && pg_restore --exit-on-error --single-transaction --no-owner -U \"\$POSTGRES_USER\" -L /tmp/restore.list -d revel_restore /tmp/restore.dump'"`.
    `-T template0` creates an empty database without extensions. The dump then creates the PostGIS extensions and fills their tables itself. The demo restore drill (2026-12-03) verified this.
-   The `pg_restore -l` and `grep -vE` filter removes the `postgis_tiger_geocoder` extension and the `tiger` and `tiger_data` schemas from the restore. Dumps taken before infra#109 hold them, and the current PostGIS image does not have the extension, so without the filter `pg_restore` stops with `extension "postgis_tiger_geocoder" is not available`. Newer dumps do not hold them, so the filter removes nothing there. The command uses it for every dump.
+   The `pg_restore -l` and `grep -vE` filter removes the `postgis_tiger_geocoder` extension, the `tiger` and `tiger_data` schemas and the objects in these two schemas from the restore. It does not remove objects in other schemas that have the name `tiger`. Dumps taken before infra#109 hold them, and the current PostGIS image does not have the extension, so without the filter `pg_restore` stops with `extension "postgis_tiger_geocoder" is not available`. Newer dumps do not hold them, so the filter removes nothing there. The command uses it for every dump.
    If `pg_restore` fails, it stops at the first error and `revel_restore` stays empty. Do not continue. Keep the error output and ask the owner. To start the services again without a restore, run `ssh <host> "cd <path> && docker compose up -d --no-deps web celery_default celery_webhooks beat telegram"`.
    Then check that the tag from step 1 knows every migration in the dump. A rollout can fail after its new `web` container applied migrations. The old image then keeps running on the newer schema, and a later dump holds that schema. Run these two commands on your machine:
    `ssh <host> "docker exec revel_postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d revel_restore -Atc \"SELECT app || chr(46) || name FROM django_migrations\"'" | sort > dump-migrations.txt`

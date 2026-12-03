@@ -1,4 +1,4 @@
-"""Tests for `revelctl rollback` and bin/revelctl_rollback.py. No ssh, docker or network.
+"""Tests for `revelctl rollback` and bin/revelctl_lib.py. No ssh, docker or network.
 
     python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import revelctl_rollback as rb  # noqa: E402
+import revelctl_lib as rb  # noqa: E402
 import test_revelctl as base  # noqa: E402  (the fakes)
 
 rc, R, FakeRunner, FakeRegistry = base.rc, base.R, base.FakeRunner, base.FakeRegistry
@@ -365,7 +365,7 @@ class PromptOrderTests(RB):
         self.assertTrue(runner.find("REVEL_TAG=3.1.0 docker compose pull web"))
         self.assertTrue(runner.find("showmigrations --plan"))
         self.assertTrue(runner.find("psql"))
-        for bad in ("pg_dump", "deploy-rollout", "printf"):
+        for bad in ("pg_dump", "./deploy-rollout.sh deploy", "printf"):
             self.assertFalse(runner.find(bad), bad)
 
     def test_prompt_text_and_no_tty_message(self):
@@ -378,7 +378,7 @@ class PromptOrderTests(RB):
                                rules=[("docker compose pull", R(1))] + ok_rules())
         self.assertEqual(code, 1)
         self.assertIn("Pull of the backend image failed", self.err)
-        for bad in ("pg_dump", "deploy-rollout", "printf", "psql"):
+        for bad in ("pg_dump", "./deploy-rollout.sh deploy", "printf", "psql"):
             self.assertFalse(runner.find(bad), bad)
 
 
@@ -415,7 +415,7 @@ class UnknownMigrationTests(RB):
         self.assertIn("Cannot tell if the database has migrations the target image does not know", self.out)
         self.assertIn("no such database", self.out)
         self.assertEqual(self.history_record(runner)["unknown_migrations"], "unknown")
-        self.assertTrue(runner.find("deploy-rollout"))
+        self.assertTrue(runner.find("./deploy-rollout.sh deploy"))
 
     def test_empty_output_and_image_failure_say_cannot_tell(self):
         for rules in ([("psql", R(0, ""))], [("showmigrations", R(1, "", "boom"))], [("showmigrations", R(0, "junk"))]):
@@ -442,10 +442,10 @@ class SuccessTests(RB):
         self.assertEqual(code, 0, self.err)
         self.assertEqual(len(self.dumps()), 1)
         remote = runner.remote()
-        self.assertEqual([c for c in remote if "deploy-rollout" in c],
+        self.assertEqual([c for c in remote if "./deploy-rollout.sh deploy" in c],
                          ["REVEL_SKIP_POST_DEPLOY=1 ./deploy-rollout.sh deploy 3.1.0"])
         self.assertLess(next(i for i, c in enumerate(runner.calls) if "pg_dump" in " ".join(c)),
-                        next(i for i, c in enumerate(runner.calls) if "deploy-rollout" in " ".join(c)))
+                        next(i for i, c in enumerate(runner.calls) if "./deploy-rollout.sh deploy" in " ".join(c)))
         rec = self.history_record(runner)
         self.assertEqual((rec["kind"], rec["forced"], rec["restore_only"], rec["unknown_migrations"]),
                          ("rollback", False, [], 0))
@@ -460,7 +460,7 @@ class SuccessTests(RB):
 
     def test_interrupted_hint_shows_the_same_command(self):
         code, runner = self.go(["rollback", "--be", "3.1.0", "--yes"], changelog=CLEAN_CHANGELOG,
-                               rules=[("deploy-rollout", R(255))] + ok_rules())
+                               rules=[("./deploy-rollout.sh deploy", R(255))] + ok_rules())
         self.assertEqual(code, 255)
         self.assertIn("REVEL_SKIP_POST_DEPLOY=1 ./deploy-rollout.sh deploy 3.1.0", self.err)
         self.assertEqual(self.history_record(runner)["result"], "interrupted")
@@ -470,7 +470,7 @@ class SuccessTests(RB):
                                rules=[("pg_dump", R(1))] + ok_rules())
         self.assertEqual(code, 1)
         self.assertEqual(self.history_record(runner)["result"], "aborted: backup failed")
-        self.assertFalse(runner.find("deploy-rollout"))
+        self.assertFalse(runner.find("./deploy-rollout.sh deploy"))
 
     def test_deploy_history_line_has_kind_deploy_and_plain_rollout(self):
         runner = FakeRunner([("migrate --check", R(0))] + base.status_rules())
@@ -493,3 +493,37 @@ class SuccessTests(RB):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFixTests(RB):
+    """Fixes from the self-review: plan text, host-script probe, bad history values."""
+
+    def test_old_host_script_says_post_deploy_will_run(self):
+        rules = [("grep -qF 'REVEL_SKIP_POST_DEPLOY'", R(1))] + ok_rules()
+        code, runner = self.go(["rollback", "--dry-run"], rules)
+        self.assertEqual(code, 0, self.err)
+        self.assertIn("Post-deploy tasks: WILL RUN", self.out)
+        self.assertNotIn("skipped on rollback", self.out)
+
+    def test_probe_runs_on_the_host(self):
+        _, runner = self.go(["rollback", "--dry-run"])
+        self.assertIn("grep -qF 'REVEL_SKIP_POST_DEPLOY' deploy-rollout.sh", runner.remote())
+
+    def test_rollback_plan_says_backup_always(self):
+        self.go(["rollback", "--dry-run"])
+        self.assertIn("Backup: always taken first.", self.out)
+        self.assertNotIn("a backup runs first if any are pending", self.out)
+        self.assertEqual(self.out.count("Rollback:"), 1)
+
+    def test_deploy_to_older_target_points_to_rollback(self):
+        code, _ = self.go(["deploy", "--be", "3.1.0", "--dry-run"])
+        self.assertEqual(code, 0, self.err)
+        self.assertIn("'revelctl rollback' also checks restore-only releases", self.out)
+        self.assertIn("a backup runs first if any are pending", self.out)
+
+    def test_bad_fe_value_in_history_is_a_clean_error(self):
+        bad = json.dumps({"time": "t1", "be": "3.1.0", "fe": 7, "result": "ok"}) + "\n"
+        code, runner = self.go(["rollback", "--yes"], ok_rules(history=bad))
+        self.assertEqual(code, 2)
+        self.assertIn("bad 'fe' value", self.err)
+        self.assert_untouched(runner)

@@ -28,9 +28,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-import revelctl_rollback as rb  # noqa: E402  (pure helpers; needs the line above)
-from revelctl_rollback import (  # noqa: E402
-    TAG_RE, _version, image_tag, is_rollback, parse_ps, rollback_notice, running_be)
+import revelctl_lib as rb  # noqa: E402  (pure helpers; needs the line above)
+from revelctl_lib import (  # noqa: E402
+    TAG_RE, image_tag, is_rollback, parse_ps, rollback_notice, running_be, tag_version as _version)
 
 SERVICES = ["web", "celery_default", "celery_webhooks", "beat", "telegram", "frontend"]
 BE_REPO, FE_REPO = "revel", "revel-frontend"
@@ -47,6 +47,8 @@ MIGRATE_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.p
 ENV_GREP = "grep -E '^[[:space:]]*(export[[:space:]]+)?REVEL_(FRONTEND_)?TAG[[:space:]]*=' .env"
 # deploy-rollout.sh takes a frontend tag only since infra#102; an older copy ignores it.
 FE_PIN_PROBE = "grep -qF 'frontend_tag' deploy-rollout.sh"
+# deploy-rollout.sh skips the post-deploy tasks on REVEL_SKIP_POST_DEPLOY=1 only since infra#104 (not the demo copy).
+SKIP_PD_PROBE = "grep -qF 'REVEL_SKIP_POST_DEPLOY' deploy-rollout.sh"
 SHOW_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.py showmigrations --plan"
 DB_MIGRATIONS_CMD = ("docker exec revel_postgres sh -c 'psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -Atc "
                      "\"SELECT app || chr(46) || name FROM django_migrations\"'")
@@ -399,7 +401,8 @@ def check_registry(ctx: Ctx, be: str, fe: Optional[str]) -> dict[str, Optional[s
 
 
 def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, keep: int,
-               rollback: bool | str = False, reason: Optional[str] = None, previous: Optional[str] = None) -> None:
+               rollback: bool | str = False, reason: Optional[str] = None, previous: Optional[str] = None,
+               kind: str = "deploy") -> None:
     t = ctx.target
     print(f"Target:   {t.name} ({t.host}:{t.path})")
     print(f"Backend:  {tags.get('REVEL_TAG', '?')} -> {be} ({digests['be']})")
@@ -410,11 +413,15 @@ def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, 
         print("Frontend: follows latest: the rollout ships a newer image if one was published")
     else:
         print(f"Frontend: stays on {cur_fe} (not changed)")
-    if rollback is True:
-        print("Rollback: target is older than the running backend; a backup runs first.")
+    if rollback is True and kind == "deploy":
+        print("Rollback: target is older than the running backend; a backup runs first. "
+              "'revelctl rollback' also checks restore-only releases and skips the post-deploy tasks.")
     elif rollback == "unknown":
         print(f"Version order unknown ({reason or 'running: ' + (previous or 'not set')}); a backup runs first.")
-    print("Pending migrations: checked after confirmation; a backup runs first if any are pending.")
+    if kind == "rollback":
+        print("Backup: always taken first. Pending migrations: checked after confirmation.")
+    else:
+        print("Pending migrations: checked after confirmation; a backup runs first if any are pending.")
     print(f"Prune: keeps the newest {KEEP_IMAGES} images per repository, plus the previous and new "
           f"running images. Backups kept: {keep}.")
 
@@ -626,6 +633,8 @@ def rollback_target(ctx: Ctx, args: argparse.Namespace, running: Optional[str]) 
     if rec is None:
         raise CtlError("No earlier successful deploy in the history; give --be.", 2)
     fe = args.fe or (rec.get("fe") if ctx.target.supports_fe_pin else None)
+    if fe is not None and not isinstance(fe, str):
+        raise CtlError(f"The history line {rec.get('time', '?')} has a bad 'fe' value; give --be and --fe.", 2)
     return parse_tag(rec["be"]), parse_tag(fe) if fe else None, f"from history line {rec.get('time', '?')}"
 
 
@@ -689,8 +698,9 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
         if not args.force:
             raise CtlError(f"{problem} Use --force to roll back anyway.", 2)
         print(f"WARNING: {problem}")
-    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, running)
-    print("\n".join(rb.plan_lines(source, crossed)))
+    skips_pd = rrun(ctx, SKIP_PD_PROBE).returncode == 0
+    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, running, kind="rollback")
+    print("\n".join(rb.plan_lines(source, crossed, skips_pd)))
     if args.dry_run:
         print("migration check: skipped in dry-run")
         print("Dry run: nothing changed.")

@@ -1,4 +1,6 @@
-"""Pure helpers for `revelctl rollback`. Stdlib only. Imports nothing from revelctl.
+"""Pure helpers for revelctl: version order, `docker compose ps` parsing, and the rollback logic
+(history selection, CHANGELOG restore-only markers, migration compare). Stdlib only. Imports
+nothing from revelctl.
 
 Every function takes plain values. A function raises ValueError or returns None when the input is
 unusable. `revelctl` turns that into a CtlError.
@@ -22,7 +24,7 @@ def version_of(tag: Optional[str]) -> Optional[tuple]:
     """(major, minor, patch) of 'X.Y.Z', 'X.Y.Z-suffix' or either with a leading 'v'. Else None."""
     if not isinstance(tag, str):
         return None
-    return _version(tag[1:] if tag.startswith("v") else tag)
+    return tag_version(tag[1:] if tag.startswith("v") else tag)
 
 
 def changelog_url(running: str) -> str:
@@ -107,11 +109,14 @@ def format_crossed(found: list[tuple[str, str]]) -> str:
     return "\n".join(f"  {rel}: {why}" for rel, why in found)
 
 
-def plan_lines(source: str, crossed: Optional[list[tuple[str, str]]]) -> list[str]:
-    """The extra plan lines of a rollback. `crossed` is None when the restore-only check did not run."""
+def plan_lines(source: str, crossed: Optional[list[tuple[str, str]]], skips_post_deploy: bool = True) -> list[str]:
+    """The extra plan lines of a rollback. `crossed` is None when the restore-only check did not run.
+    `skips_post_deploy` is False when the host's deploy-rollout.sh cannot skip the post-deploy tasks."""
     only = "not checked" if crossed is None else ", ".join(rel for rel, _ in crossed) or "none"
     return [f"Rollback: target {source}", f"Restore-only releases: {only}",
-            "Post-deploy tasks: skipped on rollback (REVEL_SKIP_POST_DEPLOY=1)", "Migrations are never reversed."]
+            "Post-deploy tasks: skipped on rollback (REVEL_SKIP_POST_DEPLOY=1)" if skips_post_deploy else
+            "Post-deploy tasks: WILL RUN: the deploy-rollout.sh on the host cannot skip them (an older copy, or the demo)",
+            "Migrations are never reversed."]
 
 
 def migration_report(db_rows: list[str], image: list[tuple[str, str]]) -> tuple[list[str], int]:
@@ -127,7 +132,7 @@ def migration_report(db_rows: list[str], image: list[tuple[str, str]]) -> tuple[
     return lines, len(ahead) + len(apps)
 
 
-# ---- version order and ps parsing, moved here to keep revelctl short
+# ---- version order and ps parsing (deploy, status and rollback)
 
 def parse_ps(text: str) -> list[dict]:
     text = text.strip()
@@ -148,7 +153,8 @@ def parse_ps(text: str) -> list[dict]:
         return rows
 
 
-def _version(tag: Optional[str]) -> Optional[tuple]:
+def tag_version(tag: Optional[str]) -> Optional[tuple]:
+    """(major, minor, patch) of 'X.Y.Z' or 'X.Y.Z-suffix' (no leading 'v'). Else None."""
     if not tag or not TAG_RE.fullmatch(tag):
         return None
     return tuple(int(x) for x in tag.split("-", 1)[0].split("."))
@@ -160,7 +166,7 @@ def is_rollback(previous: Optional[str], target: str) -> bool | str:
     target = target[1:] if target.startswith("v") else target
     if previous == target:
         return False
-    prev, new = _version(previous), _version(target)
+    prev, new = tag_version(previous), tag_version(target)
     if prev is None or new is None or (prev == new and ("-" in previous or "-" in target)):
         return "unknown"
     return new < prev
@@ -179,7 +185,7 @@ def running_be(tags: dict, before: dict) -> tuple[Optional[str], Optional[str]]:
     env, image = tags.get("REVEL_TAG"), before.get("web", {}).get("image")
     img = image_tag(image)
     strip = lambda t: t[1:] if t and t.startswith("v") else t
-    if not _version(strip(img)) or (env and strip(env) != strip(img)):
+    if not tag_version(strip(img)) or (env and strip(env) != strip(img)):
         return env or img, f".env: {env or 'not set'}, running image: {image or 'unknown'}"
     return env or img, None
 
