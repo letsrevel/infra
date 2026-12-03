@@ -439,7 +439,18 @@ class BackupGateTests(Base):
         (call,) = runner.find("pg_dump")
         self.assertEqual(call[:2], ["ssh", "revel"])
         self.assertEqual(shlex.split(call[2]), ["docker", "exec", "revel_postgres", "sh", "-c",
-                                                'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"'])
+                                                'pg_dump -Fc --exclude-extension=postgis_tiger_geocoder '
+                                                '-N tiger -N tiger_data -U "$POSTGRES_USER" "$POSTGRES_DB"'])
+
+    def test_dump_leaves_out_the_tiger_geocoder(self):
+        # infra#109: the PG17/PostGIS 3.7 image has no postgis_tiger_geocoder, so a dump that holds it
+        # cannot be restored there.
+        _, runner = self.deploy_pending(dump_ok)
+        (call,) = runner.find("pg_dump")
+        inner = shlex.split(shlex.split(call[2])[-1])
+        self.assertIn("--exclude-extension=postgis_tiger_geocoder", inner)
+        for schema in ("tiger", "tiger_data"):
+            self.assertIn(["-N", schema], [inner[i:i + 2] for i in range(len(inner) - 1)])
 
 
 class TocFallbackTests(Base):
@@ -476,7 +487,7 @@ class TocFallbackTests(Base):
 class RollbackTests(Base):
     def test_older_target_forces_backup_even_if_check_clean(self):
         rules = [("migrate --check", R(0)), ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
-        code, runner = self.go(["deploy", "--be", "3.0.9", "--yes"], extra=rules, reads=3)
+        code, runner = self.go(["deploy", "--be", "3.0.9", "--yes", "--force"], extra=rules, reads=3)
         self.assertEqual(code, 0)
         self.assertTrue(runner.find("pg_dump"))
         self.assertIn("Target is older than the running backend", self.out)
@@ -517,7 +528,7 @@ class RollbackTests(Base):
         ps = [("grep -E", R(0, "")),
               ("docker inspect", R(0, f"cw ghcr.io/letsrevel/revel:3.3.0 {OLD_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n")),
               ("migrate --check", R(0)), ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
-        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=ps)
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes", "--force"], extra=ps)
         self.assertEqual(code, 0)
         rec = self.history_record(runner)
         self.assertEqual((rec["rollback"], rec["previous_be"]), (True, None))
@@ -580,7 +591,7 @@ class RollbackTests(Base):
         self.assertFalse(runner.find("pg_dump"))
 
     def test_dry_run_plan_mentions_rollback(self):
-        self.go(["deploy", "--be", "3.0.9", "--dry-run"])
+        self.go(["deploy", "--be", "3.0.9", "--dry-run", "--force"])
         self.assertIn("Rollback: target is older than the running backend; a backup runs first.", self.out)
         self.go(["deploy", "--be", "3.2.0", "--dry-run"], extra=[("grep -E", R(0, "REVEL_TAG=latest\n"))])
         self.assertIn("Version order unknown (.env: latest, running image: ghcr.io/letsrevel/revel:3.1.0); a backup runs first.", self.out)
@@ -816,7 +827,7 @@ class HistoryTests(Base):
                            "previous_fe": "2.40.0", "result": "ok"})
         self.go(["history"], rules=[("tail", R(0, line))])
         header = self.out.splitlines()[0].split()
-        self.assertEqual(header, ["time", "who", "be", "fe", "previous_be", "previous_fe", "migrations",
+        self.assertEqual(header, ["time", "who", "kind", "be", "fe", "previous_be", "previous_fe", "migrations",
                                   "rollback", "backup", "result"])
 
     def test_table(self):

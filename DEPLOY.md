@@ -22,7 +22,8 @@ It replaces the old `deploy.sh` and `deploy-demo.sh` in the `revel-backend` chec
 revelctl status [--demo] [--no-migrations]   # running images, tags, digests, pending migrations
 revelctl history [--demo] [-n 20]            # the last deploys on that host
 revelctl backup [--demo] [--keep 14]         # database dump to this machine, by hand
-revelctl deploy --be 3.2.0 [--fe 2.41.0] [--dry-run] [--yes] [--keep 14] [--demo]
+revelctl deploy --be 3.2.0 [--fe 2.41.0] [--dry-run] [--yes] [--force] [--keep 14] [--demo]
+revelctl rollback [--be 3.1.0] [--fe 2.40.0] [--dry-run] [--yes] [--force] [--keep 14] [--demo]
 ```
 
 Tags can have a `v` prefix (`v3.2.0` and `3.2.0` are the same). `deploy` refuses `latest`: a deploy always pins a version.
@@ -39,6 +40,7 @@ It then runs `migrate --check` for the version tag of the running `web` image in
 1. It checks that both tags exist in `ghcr.io/letsrevel`. A missing tag stops the deploy before any host contact.
 2. With `--fe`, it checks that the host's `deploy-rollout.sh` accepts a frontend tag (see "Frontend pin").
 3. It reads the current state from the host (read-only) and shows the plan: current and target versions, and the target digests.
+   If the target backend is older than the running backend, it stops. Use `revelctl rollback --be <tag>` for a downgrade. The rollback checks restore-only releases, warns about unknown migrations and skips the post-deploy tasks. `--force` deploys anyway. When the order cannot be told, the deploy does not stop.
 4. With `--dry-run` it stops here. A dry run changes nothing on the host.
 5. It asks `Deploy? [y/N]`. `--yes` skips the question. Without a terminal and without `--yes`, it stops.
 6. It pulls the target backend image. This does not change a running container.
@@ -76,17 +78,46 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 | `previous_be_digest`, `previous_fe_digest` | the digests of the images that ran before the deploy |
 | `previous_be_image` | the tag of the backend image that ran before the deploy (`null` when the image has no tag, or when no `web` container ran) |
 | `migrations` | `none`, `pending` or `unknown`: the result of `migrate --check` for the target |
+| `kind` | `deploy` or `rollback` (a line from before `kind` existed has no such key) |
 | `rollback` | `true`, `false` or `unknown`: whether the target is older than the running backend image. It is `unknown` when the order cannot be told: the running `web` image has no version tag (for example `latest`, or no `web` container), or the `.env` tag and the tag of the running image differ |
 | `backup` | the local path of the backup, or `null` |
+| `forced`, `restore_only`, `unknown_migrations`, `post_deploy` | only on `rollback` lines. `forced`: `--force` was used. `restore_only`: the releases with a restore-only marker that the rollback crosses (`[]` for none, `null` when the check did not run). `unknown_migrations`: how many migrations or apps in the database the target image does not know (`unknown` when the check could not read them). `post_deploy`: `skipped` or `run` (a roll forward, or a host script that cannot skip the tasks) |
 | `result` | `ok`, `rollout failed (exit N)`, `interrupted` (Ctrl-C or a dropped `ssh` connection during the rollout), `aborted: backup failed`, `aborted: backend changed` (the running backend changed since the plan) or `aborted: recheck failed` (the second read of the running backend failed) |
 
 `revelctl history` prints the last lines as a table.
 
+### `rollback`
+
+`revelctl rollback` goes back to an earlier backend version. It uses the same steps as `deploy`, with these differences:
+
+- It always takes a backup first.
+- It never reverses migrations. The database keeps its schema.
+- It skips the post-deploy tasks (`REVEL_SKIP_POST_DEPLOY=1` for `deploy-rollout.sh`). The tasks of a newer release must not run against older code. An older `deploy-rollout.sh` on the host, and the demo copy, do not know this variable and run the tasks. `revelctl` checks the script on the host, and the plan then says `Post-deploy tasks: WILL RUN`. If `revelctl` cannot read the script (for example, the ssh connection fails), it stops.
+- It writes a history line with `kind` set to `rollback`.
+
+**The target.** With `--be`, the target is that version. Without `--be`, `revelctl` reads the last 1000 lines of `deploy-history.jsonl` on the host. It takes the newest line with `result` `ok` whose backend is older than the running backend. A rollback line in the history does not confuse this: after you roll back from Y to X, the next `revelctl rollback` goes to the deploy before X. On production, the frontend target is the `fe` of that line. If that deploy did not pin the frontend (`fe` is `null`), it is the `previous_fe` of that line: the pin that ran with that backend. If that pin was `latest` or not set, the frontend does not change. `--fe` overrides it. The demo cannot pin the frontend, so it never uses `--fe` or the frontend of the history. If no line fits, `revelctl` stops and asks for `--be`. If the running backend version is unknown (for example the `latest` tag), it also stops and asks for `--be`.
+
+**The order.** The target must be older than the running backend. If it is not, `revelctl` stops and tells you to use `deploy`. If it cannot tell the order, it stops. `--force` goes on in both cases. If the target is not older, a forced rollback is a roll forward: it runs the post-deploy tasks, because a later deploy of the same tag sees no new image and runs no tasks. If the order is unknown, a forced rollback skips the tasks. The plan then tells you how to run them by hand if the target is newer.
+
+**Restore-only releases.** Some releases change the data so that older code cannot read it. A code rollback does not fix this. The backend CHANGELOG marks such a release with this line in its release section. Put it under `### Deployment`. `revelctl` finds the line anywhere in the release section:
+
+```
+- **Restore-only:** <reason>
+```
+
+`revelctl` reads `CHANGELOG.md` of the running version from GitHub (tag `v<running>`). It looks at every release `v` where `target < v <= running`. If one has the marker, `revelctl` stops and lists `release: reason`. If it cannot read the CHANGELOG, or the file has no `## [` release section, it stops too (it fails closed). `--force` goes on and prints a WARNING. When the running version is unknown (only possible with `--force`), `revelctl` skips this check and prints a WARNING.
+When a restore is needed, see [Restore a dump](#restore-a-dump).
+
+**Unknown migrations.** After the pull and before the question, `revelctl` compares the migrations in the database with the migrations in the target image. It prints a WARNING for each app. The WARNING lists the database rows with a number higher than the latest migration of that app in the image. It does not compare names: a migration with a lower number that only the database has (for example a merge migration) is not listed. It lists the apps that the image does not have apart. It never stops because of this check. If it cannot read the lists, it says so and goes on. `--dry-run` skips this check, because it needs the image. Without `--yes` and without a terminal, `revelctl` stops before the pull.
+
+**Dry run.** `--dry-run` runs only read commands on the host. It does not pull the image.
+
 ## Backups
 
-A deploy takes a backup when migrations are pending or unknown, or when the `rollback` value is not `false` (the target is older than the running backend, or the order is unknown). `revelctl backup` takes the same backup by hand.
+A deploy takes a backup when migrations are pending or unknown, or when the `rollback` value is not `false` (the target is older than the running backend, or the order is unknown). `revelctl rollback` always takes a backup. `revelctl backup` takes the same backup by hand.
 
 - The dump is `pg_dump -Fc` inside the `revel_postgres` container. The database user and name come from the container's environment, so `revelctl` never sees or prints the credentials.
+- The dump leaves out the `postgis_tiger_geocoder` extension and its `tiger` and `tiger_data` schemas (`--exclude-extension=postgis_tiger_geocoder -N tiger -N tiger_data`). The current PostGIS image does not have this extension, so a dump that holds it cannot be restored (infra#109). The app does not use the geocoder.
 - The dump goes straight over `ssh` to the machine that runs `revelctl`, to `~/revel-backups/<target>/<target>_pre_<be tag>_<UTC time>.dump` (`manual` instead of the tag for `revelctl backup`). The directory has mode 0700 and the file mode 0600. `REVELCTL_BACKUP_DIR` changes the root directory.
 - `revelctl` checks the dump: `pg_dump` exit code 0, a size above 0, the `PGDMP` header, and then `pg_restore -l` must list its contents. It uses the local `pg_restore` when it is installed. If not, it sends the file back to the host and runs `pg_restore -l` in the `revel_postgres` container (this only lists the contents). If one check fails, the file is deleted and the deploy stops.
 - `revelctl` keeps the newest 14 dumps per target (`--keep N`) and deletes the older ones. It orders the dumps by the UTC time in the file name, and by the file time when the name has none. It always keeps the new dump.
@@ -108,8 +139,9 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
 3. Copy the dump into the database container:
    `cat <dump> | ssh <host> "docker exec -i revel_postgres sh -c 'cat > /tmp/restore.dump'"`.
 4. Restore the dump into a new scratch database, `revel_restore`. The live database does not change in this step. The host needs free disk for a second copy of the database:
-   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --if-exists revel_restore && createdb -U \"\$POSTGRES_USER\" -T template0 revel_restore && pg_restore --exit-on-error --single-transaction --no-owner -U \"\$POSTGRES_USER\" -d revel_restore /tmp/restore.dump'"`.
-   `-T template0` creates an empty database without extensions. The dump then creates the PostGIS extensions and fills their tables itself. This is not verified yet: check it in the demo restore drill. The PostGIS extension tables (for example `postgis_topology`, `postgis_tiger_geocoder` and `fuzzystrmatch` data) can make `pg_restore` stop with `--exit-on-error`.
+   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --if-exists revel_restore && createdb -U \"\$POSTGRES_USER\" -T template0 revel_restore && pg_restore -l /tmp/restore.dump > /tmp/restore.toc && grep -vE \"postgis_tiger_geocoder|SCHEMA - (tiger|tiger_data) |^[0-9]+; [0-9]+ [0-9]+ [A-Z][A-Z ]* (tiger|tiger_data) |^[0-9]+; [0-9]+ [0-9]+ (COMMENT|ACL) - SCHEMA (tiger|tiger_data) \" /tmp/restore.toc > /tmp/restore.list && pg_restore --exit-on-error --single-transaction --no-owner -U \"\$POSTGRES_USER\" -L /tmp/restore.list -d revel_restore /tmp/restore.dump'"`.
+   `-T template0` creates an empty database without extensions. The dump then creates the PostGIS extensions and fills their tables itself. The demo restore drill (2026-12-03) verified this.
+   The `pg_restore -l` and `grep -vE` filter removes the `postgis_tiger_geocoder` extension, the `tiger` and `tiger_data` schemas, the comments and grants on these two schemas, and the objects in them from the restore. It does not remove objects in other schemas that have the name `tiger`. Dumps taken before infra#109 hold them, and the current PostGIS image does not have the extension, so without the filter `pg_restore` stops with `extension "postgis_tiger_geocoder" is not available`. Newer dumps do not hold them, so the filter removes nothing there. The command uses it for every dump.
    If `pg_restore` fails, it stops at the first error and `revel_restore` stays empty. Do not continue. Keep the error output and ask the owner. To start the services again without a restore, run `ssh <host> "cd <path> && docker compose up -d --no-deps web celery_default celery_webhooks beat telegram"`.
    Then check that the tag from step 1 knows every migration in the dump. A rollout can fail after its new `web` container applied migrations. The old image then keeps running on the newer schema, and a later dump holds that schema. Run these two commands on your machine:
    `ssh <host> "docker exec revel_postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d revel_restore -Atc \"SELECT app || chr(46) || name FROM django_migrations\"'" | sort > dump-migrations.txt`
@@ -120,7 +152,7 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
    If it prints a migration, the image is older than the dump. Do not continue. Look in the history for a `rollout failed` line before the dump's line, and ask the owner which tag to use. The live database has not changed yet. To start the services again, use the command above.
 5. Replace the live database with `revel_restore`. A new database also removes the tables that newer migrations created:
    `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --force \"\$POSTGRES_DB\" && psql -U \"\$POSTGRES_USER\" -d postgres -c \"ALTER DATABASE revel_restore RENAME TO \\\"\$POSTGRES_DB\\\"\"'"`.
-6. Delete the copy of the dump: `ssh <host> "docker exec revel_postgres rm /tmp/restore.dump"`.
+6. Delete the copy of the dump and its lists: `ssh <host> "docker exec revel_postgres rm -f /tmp/restore.dump /tmp/restore.toc /tmp/restore.list"`.
 7. Set the tag from step 1 in `.env` and start the services on it. If the checkout has a `rotation/` directory, the command holds `rotation/state.lock`. Then a `rotate.py` command cannot write `.env` at the same time. The demo has no `rotation/` directory, so the command skips the lock there. The command stops at once in these cases:
    - `.env` is a symlink. `sed -i` would replace the link with a file.
    - A `rotate.py` command runs. Run step 7 again after it ends.
@@ -139,7 +171,7 @@ The demo may not run every service in these lists. Remove a name that `docker co
 After a successful rollout `revelctl` removes old `ghcr.io/letsrevel/revel` and `ghcr.io/letsrevel/revel-frontend` images on the host. It keeps:
 
 - the newest 3 images of each repository;
-- the images that ran before this deploy, so that the previous version stays available for a rollback;
+- the images that ran before this deploy, so that the previous version stays available for a rollback (an older image that the host pruned is pulled again by tag when you run `revelctl rollback`);
 - the images that run now.
 
 It uses `docker image rm` without `-f`, so Docker also refuses to remove an image that a container uses.
@@ -149,6 +181,6 @@ To remove dangling images by hand, see `docker image prune -f` in [MAINTENANCE.m
 ## Tests
 
 ```bash
-python3 -m unittest bin/test_revelctl.py   # revelctl, with ssh, docker and the registry faked
-bash tests/test-deploy-tags.sh             # deploy-rollout.sh tag arguments, with docker stubbed
+python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
+bash tests/test-deploy-tags.sh             # deploy-rollout.sh tag arguments and the post-deploy skip, with docker stubbed
 ```

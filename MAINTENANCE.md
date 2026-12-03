@@ -207,6 +207,7 @@ Rollback:
 - After `ALTER EXTENSION`: do not go back to 17-3.5. The database objects are on 3.7. Restore the dump from step 1 into a fresh volume with the old image instead. This is a long outage. Ask the lead first.
 - Caddy: set the image back to `caddy:2.11.4`, then `docker compose up -d caddy`.
 - Other images: put `latest` back for that service and run `docker compose up -d <service>`.
+- Backend image (`web` and the Celery services): use `revelctl rollback`. See [DEPLOY.md](DEPLOY.md#rollback).
 
 ## 5. Reboot
 
