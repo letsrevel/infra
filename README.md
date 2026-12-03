@@ -157,20 +157,33 @@ Never regenerate the key in place. A new key invalidates every ID token already 
 
 ## Operations
 
+Deploy production and the demo from your own machine with [`bin/revelctl`](DEPLOY.md). It pins the backend and frontend versions, takes a database backup when the target has pending migrations, and records each deploy on the host:
+
+```bash
+revelctl deploy --be 3.2.0 --fe 2.41.0 --dry-run   # show the plan, change nothing
+revelctl deploy --be 3.2.0 --fe 2.41.0             # deploy production (add --demo for the demo)
+revelctl status                                    # running versions and pending migrations
+revelctl history                                   # the last deploys
+revelctl backup                                    # database dump to this machine
+```
+
+On the host, these scripts do the work (`revelctl deploy` calls `deploy-rollout.sh`):
+
 ```bash
 ./deploy.sh update      # pull and redeploy (images follow REVEL_TAG in .env, default latest)
 ./deploy.sh update 3.2.0           # deploy backend 3.2.0 and keep it pinned (REVEL_TAG in .env)
 ./deploy-rollout.sh deploy 3.2.0   # the same, with zero downtime (production)
+./deploy-rollout.sh deploy 3.2.0 2.41.0   # also pin the frontend (REVEL_FRONTEND_TAG in .env)
 ./deploy.sh backup      # pg_dump to backup_<timestamp>.sql
 ./deploy.sh logs web    # also: up, down, restart, ps, pull
 docker compose up -d --scale celery_default=4
 ```
 
-**Pinned versions.** Deploy one exact backend version with `./deploy-rollout.sh deploy 3.2.0` (or `./deploy.sh update 3.2.0`). The script pulls `ghcr.io/letsrevel/revel:3.2.0`. After the pull succeeds, it writes `REVEL_TAG=3.2.0` to `.env`, so later `docker compose` commands keep that version. A deploy without a tag uses `REVEL_TAG` from `.env`, and `latest` when it is not set; the deploy output then prints a note that the backend is pinned. To follow `latest` again, deploy with the tag `latest`. `roll` (and so the secret rotation) refuses to run while a container still runs another tag than `.env` selects: finish with `./deploy-rollout.sh deploy` first. A tag older than the database schema is not a safe rollback: the scripts do not reverse migrations. The frontend reads `REVEL_FRONTEND_TAG` from `.env` the same way; set it by hand. Write both tags as literal values (for example `REVEL_TAG=3.2.0`): the scripts do not expand `${VAR}` references. As in Compose, a `REVEL_TAG` or `REVEL_FRONTEND_TAG` that is exported in the shell wins over `.env`, so unset it if `.env` must apply. A tagged deploy does not start while a `rotate.py` command runs (both write `.env`).
+**Pinned versions.** Deploy one exact backend version with `./deploy-rollout.sh deploy 3.2.0` (or `./deploy.sh update 3.2.0`). The script pulls `ghcr.io/letsrevel/revel:3.2.0`. After the pull succeeds, it writes `REVEL_TAG=3.2.0` to `.env`, so later `docker compose` commands keep that version. A deploy without a tag uses `REVEL_TAG` from `.env`, and `latest` when it is not set; the deploy output then prints a note that the backend is pinned. To follow `latest` again, deploy with the tag `latest`. `roll` (and so the secret rotation) refuses to run while a container still runs another tag than `.env` selects: finish with `./deploy-rollout.sh deploy` first. A tag older than the database schema is not a safe rollback: the scripts do not reverse migrations. The frontend reads `REVEL_FRONTEND_TAG` from `.env` the same way. A second tag pins it: `./deploy-rollout.sh deploy 3.2.0 2.41.0` writes both tags after the pull (a frontend tag needs a backend tag). Without a second tag, `REVEL_FRONTEND_TAG` stays as it is. Write both tags as literal values (for example `REVEL_TAG=3.2.0`): the scripts do not expand `${VAR}` references. As in Compose, a `REVEL_TAG` or `REVEL_FRONTEND_TAG` that is exported in the shell wins over `.env`, so unset it if `.env` must apply. A tagged deploy does not start while a `rotate.py` command runs (both write `.env`).
 
 `deploy-rollout.sh` replaces containers with `docker-rollout` instead of stopping them first, `safe-reboot.sh` drains Celery tasks before rebooting the host and `ALERTING_SETUP.md` covers Pushover alerts and Grafana dashboards. Persistent data lives in named volumes (`revel_postgres_data`, `redis_data`, `caddy_data`, `caddy_config` and `clamav_data`, plus one per observability service). `docker compose down -v` deletes all of it.
 
-`./deploy.sh backup` covers the database only. Back up `.env` and `certs/` (wallet certificates and the OAuth signing key `certs/oidc.pem`) separately. Both are gitignored, so they are not in your clone's history either.
+`revelctl backup` and `./deploy.sh backup` cover the database only. `revelctl` stores its dumps off the host (see [DEPLOY.md](DEPLOY.md#backups)); `./deploy.sh backup` leaves a plain SQL file on the host. Back up `.env` and `certs/` (wallet certificates and the OAuth signing key `certs/oidc.pem`) separately. Both are gitignored, so they are not in your clone's history either.
 
 Before exposing an instance: change every default password in `.env`, keep `.env` out of version control and keep the images updated.
 

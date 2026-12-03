@@ -5,11 +5,13 @@ on:
   pull_request:
     paths:
       - "bin/**"
+      - "deploy-rollout.sh"
       - ".github/workflows/revelctl.yml"
   push:
     branches: [main]
     paths:
       - "bin/**"
+      - "deploy-rollout.sh"
       - ".github/workflows/revelctl.yml"
 
 permissions:
