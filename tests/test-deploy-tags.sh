@@ -33,7 +33,7 @@ fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   - $1"; else echo "FAIL - $1 (got '$2', want '$3')"; fail=1; fi; }
 run() {
     rm -f "$T/pulled" "$STUB_LOG"
-    (env -u REVEL_TAG -u REVEL_FRONTEND_TAG ./deploy-rollout.sh deploy "$@") >/dev/null 2>&1
+    (env -u REVEL_TAG -u REVEL_FRONTEND_TAG -u REVEL_SKIP_POST_DEPLOY ./deploy-rollout.sh deploy "$@") >/dev/null 2>&1
     echo $?
 }
 
@@ -62,11 +62,11 @@ check "fe appended: backend line" "$(grep '^REVEL_TAG=' .env)" "REVEL_TAG=3.3.1"
 # A deploy without a tag notes a pinned frontend (pin_notice).
 printf 'REVEL_FRONTEND_TAG=2.41.0\n' >.env
 rm -f "$T/pulled"
-notice=$( (env -u REVEL_TAG -u REVEL_FRONTEND_TAG ./deploy-rollout.sh deploy) 2>&1)
+notice=$( (env -u REVEL_TAG -u REVEL_FRONTEND_TAG -u REVEL_SKIP_POST_DEPLOY ./deploy-rollout.sh deploy) 2>&1)
 check "no tag: frontend pin noted" "$(grep -c 'frontend is pinned to 2.41.0' <<<"$notice")" 1
 printf 'A=1\n' >.env
 rm -f "$T/pulled"
-notice=$( (env -u REVEL_TAG -u REVEL_FRONTEND_TAG ./deploy-rollout.sh deploy) 2>&1)
+notice=$( (env -u REVEL_TAG -u REVEL_FRONTEND_TAG -u REVEL_SKIP_POST_DEPLOY ./deploy-rollout.sh deploy) 2>&1)
 check "no tag, no pin: no frontend note" "$(grep -c 'frontend is pinned' <<<"$notice")" 0
 printf 'REVEL_TAG=3.3.1\nREVEL_FRONTEND_TAG=2.42.0\n' >.env
 

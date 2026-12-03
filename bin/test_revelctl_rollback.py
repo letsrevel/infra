@@ -245,7 +245,9 @@ class TargetTests(RB):
 
     def test_running_unknown_needs_be(self):
         code, _ = self.go(["rollback", "--yes", "--force"], running="latest")
-        self.assertEqual((code, "give --be" in self.err), (2, True))
+        self.assertEqual((code, "running backend version is unknown" in self.err), (2, True))
+        self.assertIn("Give --be", self.err)
+        self.assertNotIn("No earlier successful deploy", self.err)
 
     def test_registry_missing_tag_refused(self):
         code, runner = self.go(["rollback", "--yes"], registry=FakeRegistry(missing={"3.1.0"}))
@@ -404,7 +406,7 @@ class UnknownMigrationTests(RB):
 
     def test_all_known(self):
         code, runner = self.run_it()
-        self.assertIn("Database migrations: all known to the target image.", self.out)
+        self.assertIn("Database migrations: none newer than the latest migration of each app in the target image.", self.out)
         self.assertNotIn("WARNING", self.out)
         self.assertEqual(self.history_record(runner)["unknown_migrations"], 0)
 
@@ -526,4 +528,43 @@ class ReviewFixTests(RB):
         code, runner = self.go(["rollback", "--yes"], ok_rules(history=bad))
         self.assertEqual(code, 2)
         self.assertIn("bad 'fe' value", self.err)
+        self.assert_untouched(runner)
+
+
+class GeneralistFixTests(RB):
+    """Fixes from the generalist review."""
+
+    def test_forced_roll_forward_runs_post_deploy(self):
+        code, runner = self.go(["rollback", "--be", "3.3.0", "--force", "--yes"])
+        self.assertEqual(code, 0, self.err)
+        self.assertIn("./deploy-rollout.sh deploy 3.3.0", runner.remote())
+        self.assertFalse(runner.find("REVEL_SKIP_POST_DEPLOY=1"))
+        self.assertIn("Post-deploy tasks: run (the target is not older", self.out)
+        self.assertEqual(len(self.dumps()), 1)  # a rollback still backs up
+
+    def test_fe_falls_back_to_previous_fe_of_the_line(self):
+        lines = "\n".join(json.dumps(r) for r in [
+            {"time": "t1", "be": "3.1.0", "fe": None, "previous_fe": "2.40.0", "result": "ok"},
+            {"time": "t2", "be": "3.2.0", "fe": "2.41.0", "previous_fe": "2.40.0", "result": "ok"}]) + "\n"
+        code, runner = self.go(["rollback", "--yes"], ok_rules(history=lines))
+        self.assertEqual(code, 0, self.err)
+        self.assertEqual(self.history_record(runner)["fe"], "2.40.0")
+
+    def test_fe_latest_pin_is_not_pinned(self):
+        lines = json.dumps({"time": "t1", "be": "3.1.0", "fe": None, "previous_fe": "latest", "result": "ok"}) + "\n"
+        code, runner = self.go(["rollback", "--yes"], ok_rules(history=lines))
+        self.assertEqual(code, 0, self.err)
+        self.assertIsNone(self.history_record(runner)["fe"])
+
+    def test_truncated_changelog_fails_closed(self):
+        import http.client
+        code, runner = self.go(["rollback", "--yes"], fetch_error=http.client.IncompleteRead(b"x"))
+        self.assertEqual(code, 1)
+        self.assertIn("Cannot read the backend CHANGELOG", self.err)
+        self.assert_untouched(runner)
+
+    def test_no_tty_refused_before_the_pull(self):
+        code, runner = self.go(["rollback"], tty=False)
+        self.assertEqual(code, 2)
+        self.assertIn("No terminal to confirm on", self.err)
         self.assert_untouched(runner)

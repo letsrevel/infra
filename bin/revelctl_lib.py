@@ -109,13 +109,16 @@ def format_crossed(found: list[tuple[str, str]]) -> str:
     return "\n".join(f"  {rel}: {why}" for rel, why in found)
 
 
-def plan_lines(source: str, crossed: Optional[list[tuple[str, str]]], skips_post_deploy: bool = True) -> list[str]:
+def plan_lines(source: str, crossed: Optional[list[tuple[str, str]]], post_deploy: str = "skip") -> list[str]:
     """The extra plan lines of a rollback. `crossed` is None when the restore-only check did not run.
-    `skips_post_deploy` is False when the host's deploy-rollout.sh cannot skip the post-deploy tasks."""
+    `post_deploy`: "skip"; "cannot-skip" (the host's deploy-rollout.sh does not know the variable);
+    "run" (a forced target that is not older: a roll forward runs its tasks)."""
     only = "not checked" if crossed is None else ", ".join(rel for rel, _ in crossed) or "none"
     return [f"Rollback: target {source}", f"Restore-only releases: {only}",
-            "Post-deploy tasks: skipped on rollback (REVEL_SKIP_POST_DEPLOY=1)" if skips_post_deploy else
-            "Post-deploy tasks: WILL RUN: the deploy-rollout.sh on the host cannot skip them (an older copy, or the demo)",
+            {"skip": "Post-deploy tasks: skipped on rollback (REVEL_SKIP_POST_DEPLOY=1)",
+             "cannot-skip": "Post-deploy tasks: WILL RUN: the deploy-rollout.sh on the host cannot skip them "
+                            "(an older copy, or the demo)",
+             "run": "Post-deploy tasks: run (the target is not older than the running backend)"}[post_deploy],
             "Migrations are never reversed."]
 
 
@@ -123,7 +126,7 @@ def migration_report(db_rows: list[str], image: list[tuple[str, str]]) -> tuple[
     """(lines to print, number of items listed) for the database against the target image."""
     ahead, apps = compare_migrations(db_rows, image)
     if not ahead and not apps:
-        return ["Database migrations: all known to the target image."], 0
+        return ["Database migrations: none newer than the latest migration of each app in the target image."], 0
     lines = ["WARNING: the database has migrations the target image does not know:"]
     lines += [f"  {row}" for row in ahead]
     if apps:

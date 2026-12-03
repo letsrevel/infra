@@ -22,6 +22,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import http.client
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -533,6 +534,7 @@ def run_deploy(ctx: Ctx, args: argparse.Namespace, record: dict, before: dict, p
     be, fe, rollback = record["be"], record["fe"], record["rollback"]
     previous, reason = planned
     is_rb = record["kind"] == "rollback"
+    skip_pd = is_rb and rollback is not False  # see cmd_rollback
     if not pulled and rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
         raise CtlError("Pull of the backend image failed. No rollout done.")
     record["migrations"] = check_target_migrations(ctx, be)
@@ -553,13 +555,13 @@ def run_deploy(ctx: Ctx, args: argparse.Namespace, record: dict, before: dict, p
             return 1
 
     try:
-        rc = rrun(ctx, rollout_cmd(be, fe, is_rb), stream=True).returncode
+        rc = rrun(ctx, rollout_cmd(be, fe, skip_pd), stream=True).returncode
     except KeyboardInterrupt:
         rc = None
     if rc is None or rc == SSH_LOST:
         record["result"] = "interrupted"
         write_history(ctx, record)
-        print(rollout_interrupted_hint(ctx, be, fe, is_rb), file=sys.stderr)
+        print(rollout_interrupted_hint(ctx, be, fe, skip_pd), file=sys.stderr)
         return 130 if rc is None else rc
     if rc != 0:
         record["result"] = f"rollout failed (exit {rc})"
@@ -626,13 +628,19 @@ def rollback_target(ctx: Ctx, args: argparse.Namespace, running: Optional[str]) 
     """(be, fe, source line for the plan). Without --be, the newest earlier successful deploy in the history."""
     if args.be:
         return parse_tag(args.be), parse_tag(args.fe) if args.fe else None, "from --be"
+    if running is None:
+        raise CtlError("The running backend version is unknown, so the history cannot give the previous "
+                       "version. Give --be (and --force).", 2)
     res = rrun(ctx, f"{{ test -f {HISTORY_FILE} || exit 3; tail -n 1000 {HISTORY_FILE}; }}")
     if res.returncode not in (0, 3):
         raise CtlError(f"Cannot read the history on the host (exit {res.returncode}): {_last_line(res.stderr)}")
     rec = rb.select_previous(res.stdout.splitlines() if res.returncode == 0 else [], running)
     if rec is None:
         raise CtlError("No earlier successful deploy in the history; give --be.", 2)
-    fe = args.fe or (rec.get("fe") if ctx.target.supports_fe_pin else None)
+    # A deploy without --fe kept the frontend pin of that time: previous_fe.
+    fe = args.fe or ((rec.get("fe") or rec.get("previous_fe")) if ctx.target.supports_fe_pin else None)
+    if fe == "latest":
+        fe = None
     if fe is not None and not isinstance(fe, str):
         raise CtlError(f"The history line {rec.get('time', '?')} has a bad 'fe' value; give --be and --fe.", 2)
     return parse_tag(rec["be"]), parse_tag(fe) if fe else None, f"from history line {rec.get('time', '?')}"
@@ -645,7 +653,7 @@ def restore_only_gate(ctx: Ctx, be: str, running: Optional[str], force: bool) ->
         return None
     try:
         found = rb.restore_only_between(ctx.fetch_text(rb.changelog_url(running)), be, running)
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
         msg = (f"Cannot read the backend CHANGELOG for v{running.removeprefix('v')}: "
                "cannot check restore-only releases.")
         if not force:
@@ -698,13 +706,18 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
         if not args.force:
             raise CtlError(f"{problem} Use --force to roll back anyway.", 2)
         print(f"WARNING: {problem}")
-    skips_pd = rrun(ctx, SKIP_PD_PROBE).returncode == 0
+    # A forced "rollback" to a target that is not older is a roll forward: its post-deploy tasks must run,
+    # because a later deploy of the same tag sees no image change and runs none.
+    post_deploy = "run" if rollback is False else ("skip" if rrun(ctx, SKIP_PD_PROBE).returncode == 0
+                                                   else "cannot-skip")
     print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, running, kind="rollback")
-    print("\n".join(rb.plan_lines(source, crossed, skips_pd)))
+    print("\n".join(rb.plan_lines(source, crossed, post_deploy)))
     if args.dry_run:
         print("migration check: skipped in dry-run")
         print("Dry run: nothing changed.")
         return 0
+    if not args.yes and not ctx.is_tty():  # refuse before the pull, not after it
+        raise CtlError("No terminal to confirm on. Use --yes to roll back without a prompt.", 2)
     if rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
         raise CtlError("Pull of the backend image failed. No rollout done.")
     unknown = unknown_migrations(ctx, be)
