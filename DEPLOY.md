@@ -14,7 +14,7 @@ It replaces the old `deploy.sh` and `deploy-demo.sh` in the `revel-backend` chec
 1. Install [uv](https://docs.astral.sh/uv/). The script has no other dependencies.
 2. Link the script into your path: `ln -s "$PWD/bin/revelctl" ~/bin/revelctl`.
 3. Make sure that `ssh revel` (and `ssh personal` for the demo) works without a password prompt.
-4. Optional: install `pg_restore` locally (macOS: `brew install libpq`). See "Backups".
+4. Optional: install `pg_restore` locally (macOS: `brew install libpq`, then add `$(brew --prefix libpq)/bin` to your `PATH`: the formula is keg-only). See "Backups".
 
 ## Commands
 
@@ -70,7 +70,7 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 | `be_digest`, `fe_digest` | the digests of the images that run after the rollout |
 | `previous_be`, `previous_fe` | `REVEL_TAG` and `REVEL_FRONTEND_TAG` before the deploy (empty when `.env` did not set them) |
 | `previous_be_digest`, `previous_fe_digest` | the digests of the images that ran before the deploy |
-| `migrations` | `none`, `pending` or `unknown` |
+| `migrations` | `none`, `pending` or `unknown`; `unknown (rollback)` when the target is older than the running `REVEL_TAG` |
 | `backup` | the local path of the backup, or `null` |
 | `result` | `ok`, `rollout failed (exit N)` or `aborted: backup failed` |
 
@@ -78,7 +78,7 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 
 ## Backups
 
-A deploy takes a backup when the target has pending migrations. `revelctl backup` takes the same backup by hand.
+A deploy takes a backup when migrations are pending or unknown, or when the target is older than the running backend. `revelctl backup` takes the same backup by hand.
 
 - The dump is `pg_dump -Fc` inside the `revel_postgres` container. The database user and name come from the container's environment, so `revelctl` never sees or prints the credentials.
 - The dump goes straight over `ssh` to the machine that runs `revelctl`, to `~/revel-backups/<target>/<target>_pre_<be tag>_<UTC time>.dump` (`manual` instead of the tag for `revelctl backup`). The directory has mode 0700 and the file mode 0600. `REVELCTL_BACKUP_DIR` changes the root directory.
@@ -92,6 +92,7 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
 
 1. Find the backend tag that matches the dump. A deploy takes the dump before it migrates, so the schema is the one of the backend that ran before the deploy, not the tag in the file name (that is the deploy target).
    Run `revelctl history [--demo]` and find the line whose `backup` is this file. Its `previous_be` is the tag.
+   A `manual` dump from `revelctl backup` has no history line. Use the backend tag that ran when you took the dump (`revelctl status` at that time). If you do not know it, stop and ask the owner.
    If `previous_be` is empty or `latest`, read `previous_be_digest` from `deploy-history.jsonl` on the host, then find the version tag with that digest: `ssh <host> "docker image ls --digests ghcr.io/letsrevel/revel"`. If no version tag has that digest, stop and ask the owner.
 2. Stop and remove the containers that use the database. Step 6 creates them again on the right tag:
    `ssh <host> "cd <path> && docker compose rm -s -f web celery_default celery_webhooks beat telegram"`.
