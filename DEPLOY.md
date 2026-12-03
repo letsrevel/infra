@@ -44,10 +44,13 @@ It then runs `migrate --check` for the version tag of the running `web` image in
 6. It pulls the target backend image. This does not change a running container.
 7. It runs `migrate --check` on the target image against the live database. Then it reads the running backend again. If the backend changed since the plan (for example, another deploy ran), it stops and nothing is rolled out. If migrations are pending, or if the check cannot tell, it takes a backup first (see "Backups"). It also takes a backup when the `rollback` value is not `false`: the target is older than the running backend, or the order cannot be told. An older image cannot see that the schema is ahead of it. If the backup fails, the deploy stops and nothing is rolled out. After a backup, it reads the running backend again and stops if it changed.
 8. It runs `./deploy-rollout.sh deploy <be> [<fe>]` on the host. The rollout output shows in your terminal.
+   Use a stable connection. The rollout runs over the `ssh` session. Ctrl-C or a dropped connection (ssh exit 255) can stop it part way. `revelctl` then writes a history line with the result `interrupted` and shows how to recover:
+   1. Run `revelctl status [--demo]`.
+   2. On the host, run `./deploy-rollout.sh deploy <be> [<fe>]` again.
 9. It adds one line to `deploy-history.jsonl` on the host.
 10. After a successful rollout, it removes old application images (see "Images kept for rollback").
 
-The exit code is the exit code of the rollout.
+The exit code is the exit code of the rollout (130 after Ctrl-C).
 
 ### Frontend pin
 
@@ -67,14 +70,15 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 | `who` | `$USER` on the machine that ran `revelctl` |
 | `target` | `prod` or `demo` |
 | `be`, `fe` | the target tags (`fe` is `null` when the frontend was not pinned) |
-| `be_digest`, `fe_digest` | the digests of the images that run after the rollout |
+| `be_digest`, `fe_digest` | the digests of the target images. After a successful rollout they come from the running containers. Otherwise they are the registry digests of the target tags |
+| `running_be_digest`, `running_fe_digest` | only after a failed rollout: the digests of the images that run after it |
 | `previous_be`, `previous_fe` | `REVEL_TAG` and `REVEL_FRONTEND_TAG` before the deploy (`null` when `.env` did not set them) |
 | `previous_be_digest`, `previous_fe_digest` | the digests of the images that ran before the deploy |
 | `previous_be_image` | the tag of the backend image that ran before the deploy (`null` when the image has no tag, or when no `web` container ran) |
 | `migrations` | `none`, `pending` or `unknown`: the result of `migrate --check` for the target |
 | `rollback` | `true`, `false` or `unknown`: whether the target is older than the running backend image. It is `unknown` when the order cannot be told: the running `web` image has no version tag (for example `latest`, or no `web` container), or the `.env` tag and the tag of the running image differ |
 | `backup` | the local path of the backup, or `null` |
-| `result` | `ok`, `rollout failed (exit N)`, `aborted: backup failed`, `aborted: backend changed` (the running backend changed since the plan) or `aborted: recheck failed` (the second read of the running backend failed) |
+| `result` | `ok`, `rollout failed (exit N)`, `interrupted` (Ctrl-C or a dropped `ssh` connection during the rollout), `aborted: backup failed`, `aborted: backend changed` (the running backend changed since the plan) or `aborted: recheck failed` (the second read of the running backend failed) |
 
 `revelctl history` prints the last lines as a table.
 
@@ -104,7 +108,8 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
 3. Copy the dump into the database container:
    `cat <dump> | ssh <host> "docker exec -i revel_postgres sh -c 'cat > /tmp/restore.dump'"`.
 4. Restore the dump into a new scratch database, `revel_restore`. The live database does not change in this step. The host needs free disk for a second copy of the database:
-   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --if-exists revel_restore && createdb -U \"\$POSTGRES_USER\" revel_restore && pg_restore --exit-on-error --single-transaction --no-owner -U \"\$POSTGRES_USER\" -d revel_restore /tmp/restore.dump'"`.
+   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --if-exists revel_restore && createdb -U \"\$POSTGRES_USER\" -T template0 revel_restore && pg_restore --exit-on-error --single-transaction --no-owner -U \"\$POSTGRES_USER\" -d revel_restore /tmp/restore.dump'"`.
+   `-T template0` creates an empty database without extensions. The dump then creates the PostGIS extensions and fills their tables itself. This is not verified yet: check it in the demo restore drill. The PostGIS extension tables (for example `postgis_topology`, `postgis_tiger_geocoder` and `fuzzystrmatch` data) can make `pg_restore` stop with `--exit-on-error`.
    If `pg_restore` fails, it stops at the first error and `revel_restore` stays empty. Do not continue. Keep the error output and ask the owner. To start the services again without a restore, run `ssh <host> "cd <path> && docker compose up -d --no-deps web celery_default celery_webhooks beat telegram"`.
    Then check that the tag from step 1 knows every migration in the dump. A rollout can fail after its new `web` container applied migrations. The old image then keeps running on the newer schema, and a later dump holds that schema. Run these two commands on your machine:
    `ssh <host> "docker exec revel_postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d revel_restore -Atc \"SELECT app || chr(46) || name FROM django_migrations\"'" | sort > dump-migrations.txt`
@@ -114,7 +119,7 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
    The check prints each migration in the dump whose number is higher than the newest migration of that app in the image. It ignores old rows of removed or squashed migrations and of removed apps. If a command failed, a file is empty, or the dump has a newer migration, it prints no `OK`.
    If it prints a migration, the image is older than the dump. Do not continue. Look in the history for a `rollout failed` line before the dump's line, and ask the owner which tag to use. The live database has not changed yet. To start the services again, use the command above.
 5. Replace the live database with `revel_restore`. A new database also removes the tables that newer migrations created:
-   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --force \"\$POSTGRES_DB\" && psql -U \"\$POSTGRES_USER\" -d postgres -c \"ALTER DATABASE revel_restore RENAME TO \$POSTGRES_DB\"'"`.
+   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --force \"\$POSTGRES_DB\" && psql -U \"\$POSTGRES_USER\" -d postgres -c \"ALTER DATABASE revel_restore RENAME TO \\\"\$POSTGRES_DB\\\"\"'"`.
 6. Delete the copy of the dump: `ssh <host> "docker exec revel_postgres rm /tmp/restore.dump"`.
 7. Set the tag from step 1 in `.env` and start the services on it. If the checkout has a `rotation/` directory, the command holds `rotation/state.lock`. Then a `rotate.py` command cannot write `.env` at the same time. The demo has no `rotation/` directory, so the command skips the lock there. The command stops at once in these cases:
    - `.env` is a symlink. `sed -i` would replace the link with a file.
@@ -139,6 +144,7 @@ After a successful rollout `revelctl` removes old `ghcr.io/letsrevel/revel` and 
 
 It uses `docker image rm` without `-f`, so Docker also refuses to remove an image that a container uses.
 It never runs `docker volume prune` or `docker image prune`.
+To remove dangling images by hand, see `docker image prune -f` in [MAINTENANCE.md](MAINTENANCE.md), section "7. Clean up".
 
 ## Tests
 

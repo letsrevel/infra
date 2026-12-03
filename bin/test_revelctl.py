@@ -137,6 +137,12 @@ class TagTests(unittest.TestCase):
         with self.assertRaisesRegex(rc.CtlError, "latest"):
             rc.parse_tag("latest")
 
+    def test_trailing_newline_and_non_ascii_digits_refused(self):
+        for bad in ("3.2.0\n", "v3.2.0\n", "\u0663.2.0", "3.\uff12.0", "3.2.0-rc1\n"):
+            with self.assertRaises(rc.CtlError, msg=repr(bad)):
+                rc.parse_tag(bad)
+            self.assertIsNone(rc._version(bad.removeprefix("v")), msg=repr(bad))
+
 
 class QuotingTests(unittest.TestCase):
     def test_hostile_value_round_trips(self):
@@ -255,6 +261,33 @@ class DeployTests(Base):
         code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
         self.assertEqual(code, 7)
         self.assertEqual(self.history_record(runner)["result"], "rollout failed (exit 7)")
+        self.assertFalse(runner.find("docker image ls"))
+
+    def test_failed_rollout_keeps_target_digest_and_records_running_one(self):
+        rules = [("migrate --check", R(0)), ("deploy-rollout", R(7))]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
+        self.assertEqual(code, 7)
+        rec = self.history_record(runner)
+        self.assertEqual(rec["be_digest"], "sha256:reg-revel-3.2.0")
+        self.assertEqual(rec["running_be_digest"], "sha256:newbe")
+
+    def test_interrupted_rollout_records_and_hints(self):
+        def interrupt(argv, fh):
+            raise KeyboardInterrupt
+        rules = [("migrate --check", R(0)), ("./deploy-rollout.sh deploy", interrupt)]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--fe", "2.41.0", "--yes"], extra=rules)
+        self.assertEqual(code, 130)
+        self.assertEqual(self.history_record(runner)["result"], "interrupted")
+        self.assertIn("revelctl status", self.err)
+        self.assertIn("./deploy-rollout.sh deploy 3.2.0 2.41.0", self.err)
+        self.assertFalse(runner.find("docker image ls"))
+
+    def test_ssh_drop_during_rollout_is_interrupted(self):
+        rules = [("migrate --check", R(0)), ("deploy-rollout", R(255))]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
+        self.assertEqual(code, 255)
+        self.assertEqual(self.history_record(runner)["result"], "interrupted")
+        self.assertIn("The rollout was interrupted", self.err)
         self.assertFalse(runner.find("docker image ls"))
 
     def test_pull_failure_no_rollout(self):

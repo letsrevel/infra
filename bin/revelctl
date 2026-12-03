@@ -30,7 +30,8 @@ SERVICES = ["web", "celery_default", "celery_webhooks", "beat", "telegram", "fro
 BE_REPO, FE_REPO = "revel", "revel-frontend"
 IMAGE_PREFIX = "ghcr.io/letsrevel/"
 KEEP_IMAGES = 3
-TAG_RE = re.compile(r"^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?$")
+# fullmatch, ASCII digits only: "$" would accept a trailing newline, and \d accepts non-ASCII digits.
+TAG_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?")
 HISTORY_FILE = "deploy-history.jsonl"
 DUMP_CMD = "docker exec revel_postgres sh -c 'pg_dump -Fc -U \"$POSTGRES_USER\" \"$POSTGRES_DB\"'"
 RESTORE_LIST_CMD = "docker exec -i revel_postgres pg_restore -l"
@@ -137,7 +138,7 @@ def parse_tag(raw: str) -> str:
     tag = raw[1:] if raw.startswith("v") else raw
     if raw == "latest":
         raise CtlError("Refusing 'latest': a deploy must pin a version, for example 3.2.0.", 2)
-    if not TAG_RE.match(tag):
+    if not TAG_RE.fullmatch(tag):
         raise CtlError(f"Bad tag '{raw}': use a version like 3.2.0 or v3.2.0.", 2)
     return tag
 
@@ -431,7 +432,7 @@ def confirm(ctx: Ctx, yes: bool) -> None:
 
 
 def _version(tag: Optional[str]) -> Optional[tuple]:
-    if not tag or not TAG_RE.match(tag):
+    if not tag or not TAG_RE.fullmatch(tag):
         return None
     return tuple(int(x) for x in tag.split("-", 1)[0].split("."))
 
@@ -515,6 +516,17 @@ def prune_images(ctx: Ctx, protected: set[str]) -> None:
                 print(f"Warning: could not remove image {iid}: {first}", file=sys.stderr)
 
 
+SSH_LOST = 255  # ssh exit status when the connection fails or drops
+
+
+def rollout_interrupted_hint(ctx: Ctx, be: str, fe: Optional[str]) -> str:
+    demo = " --demo" if ctx.target.name == "demo" else ""
+    tags = shlex.quote(be) + (f" {shlex.quote(fe)}" if fe else "")
+    return ("The rollout was interrupted. It may have stopped part way on the host. To recover:\n"
+            f"  1. revelctl status{demo}\n"
+            f"  2. on the host ({ctx.target.host}:{ctx.target.path}): ./deploy-rollout.sh deploy {tags}")
+
+
 def backend_unchanged(ctx: Ctx, record: dict, before: dict, planned: tuple) -> bool:
     """Read .env and the running web image again. On a change since the plan (or a failed read),
     print why, write an aborted history line and return False."""
@@ -589,7 +601,15 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
             return 1
 
     cmd = f"./deploy-rollout.sh deploy {shlex.quote(be)}" + (f" {shlex.quote(fe)}" if fe else "")
-    rc = rrun(ctx, cmd, stream=True).returncode
+    try:
+        rc = rrun(ctx, cmd, stream=True).returncode
+    except KeyboardInterrupt:
+        rc = None
+    if rc is None or rc == SSH_LOST:
+        record["result"] = "interrupted"
+        write_history(ctx, record)
+        print(rollout_interrupted_hint(ctx, be, fe), file=sys.stderr)
+        return 130 if rc is None else rc
     if rc != 0:
         record["result"] = f"rollout failed (exit {rc})"
     try:
@@ -597,9 +617,10 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
     except CtlError as exc:
         print(f"Warning: cannot read the running images after the rollout: {exc}", file=sys.stderr)
         after = {}
+    # be_digest/fe_digest name what was deployed; after a failed rollout, record what runs separately.
     for key, svc in (("be_digest", "web"), ("fe_digest", "frontend")):
         if svc in after and after[svc]["digest"]:
-            record[key] = after[svc]["digest"]
+            record[key if rc == 0 else f"running_{key}"] = after[svc]["digest"]
     write_history(ctx, record)
     known = "web" in before and "web" in after and ("frontend" in before) == ("frontend" in after)
     if rc == 0 and not known:
