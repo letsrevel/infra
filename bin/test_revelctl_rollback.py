@@ -493,9 +493,6 @@ class SuccessTests(RB):
         self.assertEqual(self.out.splitlines()[1].split()[:4], ["t", "me", "rollback", "3.1.0"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ReviewFixTests(RB):
     """Fixes from the self-review: plan text, host-script probe, bad history values."""
@@ -568,3 +565,7 @@ class GeneralistFixTests(RB):
         self.assertEqual(code, 2)
         self.assertIn("No terminal to confirm on", self.err)
         self.assert_untouched(runner)
+
+
+if __name__ == "__main__":
+    unittest.main()
