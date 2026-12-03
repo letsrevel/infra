@@ -9,6 +9,7 @@
     bin/revelctl history [--demo] [-n 20]
     bin/revelctl backup [--demo] [--keep 14]
     bin/revelctl deploy --be 3.2.0 [--fe 2.41.0] [--dry-run] [--yes] [--keep 14] [--demo]
+    bin/revelctl rollback [--be 3.1.0] [--fe 2.40.0] [--dry-run] [--yes] [--force] [--keep 14] [--demo]
 """
 from __future__ import annotations
 
@@ -26,12 +27,15 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import revelctl_rollback as rb  # noqa: E402  (pure helpers; needs the line above)
+from revelctl_rollback import (  # noqa: E402
+    TAG_RE, _version, image_tag, is_rollback, parse_ps, rollback_notice, running_be)
+
 SERVICES = ["web", "celery_default", "celery_webhooks", "beat", "telegram", "frontend"]
 BE_REPO, FE_REPO = "revel", "revel-frontend"
 IMAGE_PREFIX = "ghcr.io/letsrevel/"
 KEEP_IMAGES = 3
-# fullmatch, ASCII digits only: "$" would accept a trailing newline, and \d accepts non-ASCII digits.
-TAG_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?")
 HISTORY_FILE = "deploy-history.jsonl"
 # The PG17/PostGIS 3.7 image has no postgis_tiger_geocoder, so a dump that holds it cannot be
 # restored there (infra#109). The app does not use the geocoder. pg_dump 17+ (--exclude-extension).
@@ -43,6 +47,9 @@ MIGRATE_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.p
 ENV_GREP = "grep -E '^[[:space:]]*(export[[:space:]]+)?REVEL_(FRONTEND_)?TAG[[:space:]]*=' .env"
 # deploy-rollout.sh takes a frontend tag only since infra#102; an older copy ignores it.
 FE_PIN_PROBE = "grep -qF 'frontend_tag' deploy-rollout.sh"
+SHOW_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.py showmigrations --plan"
+DB_MIGRATIONS_CMD = ("docker exec revel_postgres sh -c 'psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -Atc "
+                     "\"SELECT app || chr(46) || name FROM django_migrations\"'")
 
 
 class CtlError(Exception):
@@ -122,6 +129,11 @@ class Registry:
             raise
 
 
+def fetch_url_text(url: str) -> str:
+    with urllib.request.urlopen(url, timeout=15) as resp:
+        return resp.read().decode("utf-8")
+
+
 @dataclass
 class Ctx:
     runner: Runner
@@ -129,6 +141,7 @@ class Ctx:
     target: Target
     backup_root: str
     input_fn: Callable[[str], str] = input
+    fetch_text: Callable[[str], str] = fetch_url_text
     is_tty: Callable[[], bool] = lambda: sys.stdin.isatty()
     which: Callable[[str], Optional[str]] = shutil.which
     now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc)
@@ -171,25 +184,6 @@ def digest_of(digests: list[str], repo: str) -> Optional[str]:
 
 
 # ---------------------------------------------------------------- status
-
-def parse_ps(text: str) -> list[dict]:
-    text = text.strip()
-    if not text:
-        return []
-    try:
-        data = json.loads(text)
-        return data if isinstance(data, list) else [data]
-    except json.JSONDecodeError:
-        rows = []
-        for line in text.splitlines():
-            line = line.strip()
-            if line.startswith("{"):
-                try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-        return rows
-
 
 def _last_line(text: str, limit: int = 200) -> str:
     lines = [ln for ln in text.strip().splitlines() if ln.strip()]
@@ -294,7 +288,7 @@ def cmd_history(ctx: Ctx, args: argparse.Namespace) -> int:
     if not rows:
         print("No deploys recorded yet.")
         return 0
-    cols = ["time", "who", "be", "fe", "previous_be", "previous_fe", "migrations", "rollback", "backup", "result"]
+    cols = ["time", "who", "kind", "be", "fe", "previous_be", "previous_fe", "migrations", "rollback", "backup", "result"]
     table = [cols] + [[str(r.get(c) if r.get(c) is not None else "-") for c in cols] for r in rows]
     widths = [max(len(row[i]) for row in table) for i in range(len(cols))]
     for row in table:
@@ -425,60 +419,13 @@ def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, 
           f"running images. Backups kept: {keep}.")
 
 
-def confirm(ctx: Ctx, yes: bool) -> None:
+def confirm(ctx: Ctx, yes: bool, prompt: str = "Deploy? [y/N] ") -> None:
     if yes:
         return
     if not ctx.is_tty():
-        raise CtlError("No terminal to confirm on. Use --yes to deploy without a prompt.", 2)
-    if ctx.input_fn("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
+        raise CtlError(f"No terminal to confirm on. Use --yes to {prompt.split('?')[0].lower()} without a prompt.", 2)
+    if ctx.input_fn(prompt).strip().lower() not in ("y", "yes"):
         raise CtlError("Aborted.", 1)
-
-
-def _version(tag: Optional[str]) -> Optional[tuple]:
-    if not tag or not TAG_RE.fullmatch(tag):
-        return None
-    return tuple(int(x) for x in tag.split("-", 1)[0].split("."))
-
-
-def is_rollback(previous: Optional[str], target: str) -> bool | str:
-    """False: target same or newer. True: older. "unknown": the order cannot be told."""
-    previous = previous[1:] if previous and previous.startswith("v") else previous
-    target = target[1:] if target.startswith("v") else target
-    if previous == target:
-        return False
-    prev, new = _version(previous), _version(target)
-    if prev is None or new is None or (prev == new and ("-" in previous or "-" in target)):
-        return "unknown"
-    return new < prev
-
-
-def image_tag(image: Optional[str]) -> Optional[str]:
-    """The tag of 'repo:tag'. None when there is no tag or the image is a digest form."""
-    if not image or "@" in image:
-        return None
-    return image.rsplit("/", 1)[-1].partition(":")[2] or None
-
-
-def running_be(tags: dict, before: dict) -> tuple[Optional[str], Optional[str]]:
-    """(previous version, reason the order is unknown). Known only when the running web image has a
-    version tag and .env is unset or agrees with it."""
-    env, image = tags.get("REVEL_TAG"), before.get("web", {}).get("image")
-    img = image_tag(image)
-    strip = lambda t: t[1:] if t and t.startswith("v") else t
-    if not _version(strip(img)) or (env and strip(env) != strip(img)):
-        return env or img, f".env: {env or 'not set'}, running image: {image or 'unknown'}"
-    return env or img, None
-
-
-def rollback_notice(rollback: bool | str, previous: Optional[str], reason: Optional[str] = None) -> Optional[str]:
-    if rollback is True:
-        return "Target is older than the running backend: the schema may be ahead of this code; a backup runs first."
-    if rollback == "unknown" and reason:
-        return f"Cannot tell if the target is older than the running backend ({reason}); a backup runs first."
-    if rollback == "unknown":
-        return (f"Cannot tell if the target is older than the running backend ({previous or 'not set'}); "
-                "a backup runs first.")
-    return None
 
 
 def check_target_migrations(ctx: Ctx, be: str) -> str:
@@ -522,12 +469,17 @@ def prune_images(ctx: Ctx, protected: set[str]) -> None:
 SSH_LOST = 255  # ssh exit status when the connection fails or drops
 
 
-def rollout_interrupted_hint(ctx: Ctx, be: str, fe: Optional[str]) -> str:
+def rollout_cmd(be: str, fe: Optional[str], skip_post_deploy: bool = False) -> str:
+    """The rollout command. A rollback skips the post-deploy tasks (REVEL_SKIP_POST_DEPLOY=1)."""
+    return ("REVEL_SKIP_POST_DEPLOY=1 " if skip_post_deploy else "") + \
+        f"./deploy-rollout.sh deploy {shlex.quote(be)}" + (f" {shlex.quote(fe)}" if fe else "")
+
+
+def rollout_interrupted_hint(ctx: Ctx, be: str, fe: Optional[str], skip_post_deploy: bool = False) -> str:
     demo = " --demo" if ctx.target.name == "demo" else ""
-    tags = shlex.quote(be) + (f" {shlex.quote(fe)}" if fe else "")
     return ("The rollout was interrupted. It may have stopped part way on the host. To recover:\n"
             f"  1. revelctl status{demo}\n"
-            f"  2. on the host ({ctx.target.host}:{ctx.target.path}): ./deploy-rollout.sh deploy {tags}")
+            f"  2. on the host ({ctx.target.host}:{ctx.target.path}): {rollout_cmd(be, fe, skip_post_deploy)}")
 
 
 def backend_unchanged(ctx: Ctx, record: dict, before: dict, planned: tuple) -> bool:
@@ -553,29 +505,11 @@ def backend_unchanged(ctx: Ctx, record: dict, before: dict, planned: tuple) -> b
     return False
 
 
-def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
-    be = parse_tag(args.be)
-    fe = parse_tag(args.fe) if args.fe else None
-    if fe and not ctx.target.supports_fe_pin:
-        raise CtlError("The demo deploy script cannot pin the frontend yet: it needs the same "
-                       "deploy-rollout.sh change in the demo repo. Deploy the backend only.", 2)
-    digests = check_registry(ctx, be, fe)
-    if fe and rrun(ctx, FE_PIN_PROBE).returncode != 0:
-        raise CtlError("The deploy-rollout.sh on the host cannot pin the frontend yet: pull the infra "
-                       "repo on the host first, or deploy the backend only.", 2)
-    tags = read_env_tags(ctx)
-    before = collect_services(ctx)
-    previous, reason = running_be(tags, before)
-    rollback = "unknown" if reason else is_rollback(previous, be)
-    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, previous)
-    if args.dry_run:
-        print("Dry run: nothing changed.")
-        return 0
-    confirm(ctx, args.yes)
-
-    record: dict[str, Any] = {
+def new_record(ctx: Ctx, kind: str, be: str, fe: Optional[str], digests: dict, tags: dict, before: dict,
+               rollback: bool | str) -> dict[str, Any]:
+    return {
         "time": ctx.now().strftime("%Y-%m-%dT%H:%M:%SZ"), "who": os.environ.get("USER") or "unknown",
-        "target": ctx.target.name, "be": be, "fe": fe, "be_digest": digests["be"],
+        "kind": kind, "target": ctx.target.name, "be": be, "fe": fe, "be_digest": digests["be"],
         "fe_digest": digests["fe"], "previous_be": tags.get("REVEL_TAG"),
         "previous_be_image": image_tag(before.get("web", {}).get("image")),
         "previous_fe": tags.get("REVEL_FRONTEND_TAG"),
@@ -584,14 +518,22 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
         "rollback": rollback, "backup": None,
         "result": "ok"}
 
-    if rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
+
+def run_deploy(ctx: Ctx, args: argparse.Namespace, record: dict, before: dict, planned: tuple, *,
+               pulled: bool = False) -> int:
+    """The part of a deploy and of a rollback that starts after the confirmation: pull, migration
+    check, backup, rollout, history line, prune. A rollback always backs up and skips post_deploy."""
+    be, fe, rollback = record["be"], record["fe"], record["rollback"]
+    previous, reason = planned
+    is_rb = record["kind"] == "rollback"
+    if not pulled and rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
         raise CtlError("Pull of the backend image failed. No rollout done.")
     record["migrations"] = check_target_migrations(ctx, be)
-    if not backend_unchanged(ctx, record, before, (previous, reason)):
+    if not backend_unchanged(ctx, record, before, planned):
         return 1
     if note := rollback_notice(rollback, previous, reason):
         print(note)
-    if record["migrations"] != "none" or rollback is not False:
+    if record["migrations"] != "none" or rollback is not False or is_rb:
         try:
             record["backup"] = run_backup(ctx, be, args.keep)
             print(f"Backup written: {record['backup']}")
@@ -600,18 +542,17 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
             record["result"] = "aborted: backup failed"
             write_history(ctx, record)
             return 1
-        if not backend_unchanged(ctx, record, before, (previous, reason)):
+        if not backend_unchanged(ctx, record, before, planned):
             return 1
 
-    cmd = f"./deploy-rollout.sh deploy {shlex.quote(be)}" + (f" {shlex.quote(fe)}" if fe else "")
     try:
-        rc = rrun(ctx, cmd, stream=True).returncode
+        rc = rrun(ctx, rollout_cmd(be, fe, is_rb), stream=True).returncode
     except KeyboardInterrupt:
         rc = None
     if rc is None or rc == SSH_LOST:
         record["result"] = "interrupted"
         write_history(ctx, record)
-        print(rollout_interrupted_hint(ctx, be, fe), file=sys.stderr)
+        print(rollout_interrupted_hint(ctx, be, fe, is_rb), file=sys.stderr)
         return 130 if rc is None else rc
     if rc != 0:
         record["result"] = f"rollout failed (exit {rc})"
@@ -632,8 +573,136 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
         protected = {short_id(d["image_id"]) for snap in (before, after) for s, d in snap.items()
                      if s in ("web", "frontend")}
         prune_images(ctx, protected)
-    print(f"Deploy result: {record['result']}")
+    print(f"{'Rollback' if is_rb else 'Deploy'} result: {record['result']}")
     return rc
+
+
+def refuse_demo_fe(ctx: Ctx, fe: Optional[str], verb: str) -> None:
+    if fe and not ctx.target.supports_fe_pin:
+        raise CtlError("The demo deploy script cannot pin the frontend yet: it needs the same "
+                       f"deploy-rollout.sh change in the demo repo. {verb} the backend only.", 2)
+
+
+def probe_fe_pin(ctx: Ctx, fe: Optional[str], verb: str) -> None:
+    if fe and rrun(ctx, FE_PIN_PROBE).returncode != 0:
+        raise CtlError("The deploy-rollout.sh on the host cannot pin the frontend yet: pull the infra "
+                       f"repo on the host first, or {verb} the backend only.", 2)
+
+
+def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
+    be = parse_tag(args.be)
+    fe = parse_tag(args.fe) if args.fe else None
+    refuse_demo_fe(ctx, fe, "Deploy")
+    digests = check_registry(ctx, be, fe)
+    probe_fe_pin(ctx, fe, "deploy")
+    tags = read_env_tags(ctx)
+    before = collect_services(ctx)
+    previous, reason = running_be(tags, before)
+    rollback = "unknown" if reason else is_rollback(previous, be)
+    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, previous)
+    if args.dry_run:
+        print("Dry run: nothing changed.")
+        return 0
+    confirm(ctx, args.yes)
+    record = new_record(ctx, "deploy", be, fe, digests, tags, before, rollback)
+    return run_deploy(ctx, args, record, before, (previous, reason))
+
+
+# ---------------------------------------------------------------- rollback
+
+def check_compat(ctx: Ctx, be: str, fe: Optional[str]) -> Optional[str]:
+    """Returns a reason when the BE and FE versions do not fit, else None."""
+    return None  # BE/FE compatibility check, infra#106
+
+
+def rollback_target(ctx: Ctx, args: argparse.Namespace, running: Optional[str]) -> tuple[str, Optional[str], str]:
+    """(be, fe, source line for the plan). Without --be, the newest earlier successful deploy in the history."""
+    if args.be:
+        return parse_tag(args.be), parse_tag(args.fe) if args.fe else None, "from --be"
+    res = rrun(ctx, f"{{ test -f {HISTORY_FILE} || exit 3; tail -n 1000 {HISTORY_FILE}; }}")
+    if res.returncode not in (0, 3):
+        raise CtlError(f"Cannot read the history on the host (exit {res.returncode}): {_last_line(res.stderr)}")
+    rec = rb.select_previous(res.stdout.splitlines() if res.returncode == 0 else [], running)
+    if rec is None:
+        raise CtlError("No earlier successful deploy in the history; give --be.", 2)
+    fe = args.fe or (rec.get("fe") if ctx.target.supports_fe_pin else None)
+    return parse_tag(rec["be"]), parse_tag(fe) if fe else None, f"from history line {rec.get('time', '?')}"
+
+
+def restore_only_gate(ctx: Ctx, be: str, running: Optional[str], force: bool) -> Optional[list[tuple[str, str]]]:
+    """Restore-only releases between the target and the running backend. None when not checked."""
+    if running is None:
+        print("WARNING: restore-only check skipped: running version unknown.")
+        return None
+    try:
+        found = rb.restore_only_between(ctx.fetch_text(rb.changelog_url(running)), be, running)
+    except (urllib.error.URLError, OSError, ValueError):
+        msg = (f"Cannot read the backend CHANGELOG for v{running.removeprefix('v')}: "
+               "cannot check restore-only releases.")
+        if not force:
+            raise CtlError(f"{msg} Use --force to roll back anyway.")
+        print(f"WARNING: {msg} Going on because of --force.")
+        return None
+    if found:
+        lines = rb.format_crossed(found)
+        if not force:
+            raise CtlError("The rollback crosses releases that need a restore of a dump, not a code rollback:\n"
+                           f"{lines}\nSee DEPLOY.md, section 'Restore a dump'. Use --force to roll back anyway.")
+        print(f"WARNING: the rollback crosses releases that need a restore of a dump (--force):\n{lines}")
+    return found
+
+
+def unknown_migrations(ctx: Ctx, be: str) -> int | str:
+    """Compare the rows in the database with the migrations in the target image. Prints the result.
+    Never refuses. Returns the number of lines listed, or "unknown"."""
+    db = rrun(ctx, DB_MIGRATIONS_CMD)
+    img = rrun(ctx, f"{tag_env(be)} {SHOW_PLAN}")
+    why = None
+    if db.returncode != 0 or not db.stdout.strip():
+        why = f"database read failed (exit {db.returncode}): {_last_line(db.stderr)}"
+    elif img.returncode != 0 or not (plan := rb.parse_migration_plan(img.stdout)):
+        why = f"image migration list failed (exit {img.returncode}): {_last_line(img.stderr)}"
+    if why:
+        print(f"Cannot tell if the database has migrations the target image does not know ({why}).")
+        return "unknown"
+    lines, count = rb.migration_report(db.stdout.splitlines(), plan)
+    print("\n".join(lines))
+    return count
+
+
+def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
+    refuse_demo_fe(ctx, args.fe, "Roll back")
+    tags = read_env_tags(ctx)
+    before = collect_services(ctx)
+    running, reason = running_be(tags, before)
+    be, fe, source = rollback_target(ctx, args, None if reason else running)
+    rollback = "unknown" if reason else is_rollback(running, be)
+    if rollback is not True and not args.force:
+        if rollback is False:
+            raise CtlError(f"{be} is not older than the running backend {running}: use deploy.", 2)
+        raise CtlError(f"Cannot tell if {be} is older than the running backend ({reason}). "
+                       "Use --force to roll back anyway.", 2)
+    digests = check_registry(ctx, be, fe)
+    probe_fe_pin(ctx, fe, "roll back")
+    crossed = restore_only_gate(ctx, be, None if reason else running, args.force)
+    if (problem := check_compat(ctx, be, fe)) is not None:
+        if not args.force:
+            raise CtlError(f"{problem} Use --force to roll back anyway.", 2)
+        print(f"WARNING: {problem}")
+    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, running)
+    print("\n".join(rb.plan_lines(source, crossed)))
+    if args.dry_run:
+        print("migration check: skipped in dry-run")
+        print("Dry run: nothing changed.")
+        return 0
+    if rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
+        raise CtlError("Pull of the backend image failed. No rollout done.")
+    unknown = unknown_migrations(ctx, be)
+    confirm(ctx, args.yes, "Roll back? [y/N] ")
+    record = new_record(ctx, "rollback", be, fe, digests, tags, before, rollback)
+    record.update(forced=bool(args.force), unknown_migrations=unknown,
+                  restore_only=None if crossed is None else [rel for rel, _ in crossed])
+    return run_deploy(ctx, args, record, before, (running, reason), pulled=True)
 
 
 # ---------------------------------------------------------------- cli
@@ -659,6 +728,13 @@ def build_parser() -> argparse.ArgumentParser:
     dp.add_argument("--dry-run", action="store_true", help="show the plan and stop")
     dp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     dp.add_argument("--keep", type=_positive, default=14, help="dumps to keep (default 14)")
+    rl = add("rollback", "roll back to an earlier backend version (the previous deploy by default)")
+    rl.add_argument("--be", help="backend tag to roll back to (default: the previous successful deploy)")
+    rl.add_argument("--fe", help="frontend tag (prod only)")
+    rl.add_argument("--dry-run", action="store_true", help="show the plan and stop")
+    rl.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    rl.add_argument("--force", action="store_true", help="go on when a safety check refuses or cannot decide")
+    rl.add_argument("--keep", type=_positive, default=14, help="dumps to keep (default 14)")
     return p
 
 
@@ -669,7 +745,8 @@ def _positive(raw: str) -> int:
     return val
 
 
-COMMANDS = {"status": cmd_status, "history": cmd_history, "backup": cmd_backup, "deploy": cmd_deploy}
+COMMANDS = {"status": cmd_status, "history": cmd_history, "backup": cmd_backup, "deploy": cmd_deploy,
+            "rollback": cmd_rollback}
 
 
 def main(argv: Optional[list[str]] = None, *, runner: Optional[Runner] = None,

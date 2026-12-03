@@ -1,0 +1,195 @@
+"""Pure helpers for `revelctl rollback`. Stdlib only. Imports nothing from revelctl.
+
+Every function takes plain values. A function raises ValueError or returns None when the input is
+unusable. `revelctl` turns that into a CtlError.
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Optional
+
+# fullmatch, ASCII digits only: "$" would accept a trailing newline, and \d accepts non-ASCII digits.
+TAG_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?")
+_SECTION_RE = re.compile(r"^##\s+\[([^\]]*)\]")
+_MARKER_RE = re.compile(r"^\s*[-*]\s+\*\*Restore-only:\*\*\s*(.*)")
+_PLAN_RE = re.compile(r"^\[[ X]\]\s+([^.\s]+)\.(\S+)\s*$")
+_NUMBER_RE = re.compile(r"^(\d{4})_")
+CHANGELOG_URL = "https://raw.githubusercontent.com/letsrevel/revel-backend/v{tag}/CHANGELOG.md"
+
+
+def version_of(tag: Optional[str]) -> Optional[tuple]:
+    """(major, minor, patch) of 'X.Y.Z', 'X.Y.Z-suffix' or either with a leading 'v'. Else None."""
+    if not isinstance(tag, str):
+        return None
+    return _version(tag[1:] if tag.startswith("v") else tag)
+
+
+def changelog_url(running: str) -> str:
+    return CHANGELOG_URL.format(tag=running.removeprefix("v"))
+
+
+def select_previous(lines: list[str], running: Optional[str]) -> Optional[dict]:
+    """The newest successful history record whose backend is strictly older than `running`.
+    Lines that are not JSON objects are skipped. None when there is none, or `running` is unknown."""
+    limit = version_of(running)
+    if limit is None:
+        return None
+    for line in reversed(lines):
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict) or rec.get("result") != "ok":
+            continue
+        found = version_of(rec.get("be"))
+        if found is not None and found < limit:
+            return rec
+    return None
+
+
+def restore_only_between(text: str, target: str, running: str) -> list[tuple[str, str]]:
+    """(release, reason) for each Restore-only marker in a release `v` with target < v <= running.
+    Raises ValueError when the text has no '## [' section at all."""
+    low, high = version_of(target), version_of(running)
+    if low is None or high is None:
+        raise ValueError("bad version")
+    sections = 0
+    current: Optional[tuple[str, Optional[tuple]]] = None
+    found: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        head = _SECTION_RE.match(line)
+        if head:
+            sections += 1
+            current = (head.group(1).strip(), version_of(head.group(1).strip()))
+        elif line.startswith("## "):
+            current = None
+        elif current and current[1] is not None and low < current[1] <= high:
+            marker = _MARKER_RE.match(line)
+            if marker:
+                found.append((current[0], marker.group(1).strip() or "(no reason given)"))
+    if sections == 0:
+        raise ValueError("no release sections")
+    return found
+
+
+def parse_migration_plan(text: str) -> list[tuple[str, str]]:
+    """(app, name) from the lines of `showmigrations --plan`."""
+    return [(m.group(1), m.group(2)) for m in map(_PLAN_RE.match, text.splitlines()) if m]
+
+
+def compare_migrations(db_rows: list[str], image: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
+    """(ahead, unknown_apps). `db_rows` are 'app.name' lines from django_migrations.
+    ahead: rows whose number is above the highest number the image has for that app.
+    unknown_apps: apps in the database that the image does not have at all."""
+    top: dict[str, int] = {}
+    for app, name in image:
+        num = _NUMBER_RE.match(name)
+        top.setdefault(app, -1)
+        if num:
+            top[app] = max(top[app], int(num.group(1)))
+    ahead: list[str] = []
+    unknown: list[str] = []
+    for row in db_rows:
+        app, _, name = row.strip().partition(".")
+        num = _NUMBER_RE.match(name)
+        if not app or not num:
+            continue
+        if app not in top:
+            if app not in unknown:
+                unknown.append(app)
+        elif int(num.group(1)) > top[app]:
+            ahead.append(f"{app}.{name}")
+    return ahead, unknown
+
+
+def format_crossed(found: list[tuple[str, str]]) -> str:
+    return "\n".join(f"  {rel}: {why}" for rel, why in found)
+
+
+def plan_lines(source: str, crossed: Optional[list[tuple[str, str]]]) -> list[str]:
+    """The extra plan lines of a rollback. `crossed` is None when the restore-only check did not run."""
+    only = "not checked" if crossed is None else ", ".join(rel for rel, _ in crossed) or "none"
+    return [f"Rollback: target {source}", f"Restore-only releases: {only}",
+            "Post-deploy tasks: skipped on rollback (REVEL_SKIP_POST_DEPLOY=1)", "Migrations are never reversed."]
+
+
+def migration_report(db_rows: list[str], image: list[tuple[str, str]]) -> tuple[list[str], int]:
+    """(lines to print, number of items listed) for the database against the target image."""
+    ahead, apps = compare_migrations(db_rows, image)
+    if not ahead and not apps:
+        return ["Database migrations: all known to the target image."], 0
+    lines = ["WARNING: the database has migrations the target image does not know:"]
+    lines += [f"  {row}" for row in ahead]
+    if apps:
+        lines.append("Apps in the database that the target image does not have (new since the target, or removed):")
+        lines += [f"  {app}" for app in apps]
+    return lines, len(ahead) + len(apps)
+
+
+# ---- version order and ps parsing, moved here to keep revelctl short
+
+def parse_ps(text: str) -> list[dict]:
+    text = text.strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, list) else [data]
+    except json.JSONDecodeError:
+        rows = []
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        return rows
+
+
+def _version(tag: Optional[str]) -> Optional[tuple]:
+    if not tag or not TAG_RE.fullmatch(tag):
+        return None
+    return tuple(int(x) for x in tag.split("-", 1)[0].split("."))
+
+
+def is_rollback(previous: Optional[str], target: str) -> bool | str:
+    """False: target same or newer. True: older. "unknown": the order cannot be told."""
+    previous = previous[1:] if previous and previous.startswith("v") else previous
+    target = target[1:] if target.startswith("v") else target
+    if previous == target:
+        return False
+    prev, new = _version(previous), _version(target)
+    if prev is None or new is None or (prev == new and ("-" in previous or "-" in target)):
+        return "unknown"
+    return new < prev
+
+
+def image_tag(image: Optional[str]) -> Optional[str]:
+    """The tag of 'repo:tag'. None when there is no tag or the image is a digest form."""
+    if not image or "@" in image:
+        return None
+    return image.rsplit("/", 1)[-1].partition(":")[2] or None
+
+
+def running_be(tags: dict, before: dict) -> tuple[Optional[str], Optional[str]]:
+    """(previous version, reason the order is unknown). Known only when the running web image has a
+    version tag and .env is unset or agrees with it."""
+    env, image = tags.get("REVEL_TAG"), before.get("web", {}).get("image")
+    img = image_tag(image)
+    strip = lambda t: t[1:] if t and t.startswith("v") else t
+    if not _version(strip(img)) or (env and strip(env) != strip(img)):
+        return env or img, f".env: {env or 'not set'}, running image: {image or 'unknown'}"
+    return env or img, None
+
+
+def rollback_notice(rollback: bool | str, previous: Optional[str], reason: Optional[str] = None) -> Optional[str]:
+    if rollback is True:
+        return "Target is older than the running backend: the schema may be ahead of this code; a backup runs first."
+    if rollback == "unknown" and reason:
+        return f"Cannot tell if the target is older than the running backend ({reason}); a backup runs first."
+    if rollback == "unknown":
+        return (f"Cannot tell if the target is older than the running backend ({previous or 'not set'}); "
+                "a backup runs first.")
+    return None

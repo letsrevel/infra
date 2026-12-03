@@ -70,6 +70,17 @@ notice=$( (env -u REVEL_TAG -u REVEL_FRONTEND_TAG ./deploy-rollout.sh deploy) 2>
 check "no tag, no pin: no frontend note" "$(grep -c 'frontend is pinned' <<<"$notice")" 0
 printf 'REVEL_TAG=3.3.1\nREVEL_FRONTEND_TAG=2.42.0\n' >.env
 
+# Post-deploy tasks: they run by default and are skipped with REVEL_SKIP_POST_DEPLOY=1 (a rollback).
+printf 'REVEL_TAG=3.3.1\n' >.env
+run 3.4.0 >/dev/null
+check "post_deploy runs by default" "$(grep -c 'docker compose run --rm --no-deps post_deploy' "$STUB_LOG")" 2
+rm -f "$T/pulled" "$STUB_LOG"
+skip_out=$( (env -u REVEL_TAG -u REVEL_FRONTEND_TAG REVEL_SKIP_POST_DEPLOY=1 ./deploy-rollout.sh deploy 3.3.0) 2>&1)
+check "skip: backend still rolled" "$(grep -c 'docker rollout -t 120 web' "$STUB_LOG")" 1
+check "skip: no post_deploy call" "$(grep -c 'post_deploy' "$STUB_LOG")" 0
+check "skip: message printed" "$(grep -c 'Skipping post-deploy tasks' <<<"$skip_out")" 1
+printf 'REVEL_TAG=3.3.1\nREVEL_FRONTEND_TAG=2.42.0\n' >.env
+
 # Refusals change nothing.
 for bad in 'foo;bar' '-x'; do
     before=$(cat .env)

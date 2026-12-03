@@ -827,7 +827,7 @@ class HistoryTests(Base):
                            "previous_fe": "2.40.0", "result": "ok"})
         self.go(["history"], rules=[("tail", R(0, line))])
         header = self.out.splitlines()[0].split()
-        self.assertEqual(header, ["time", "who", "be", "fe", "previous_be", "previous_fe", "migrations",
+        self.assertEqual(header, ["time", "who", "kind", "be", "fe", "previous_be", "previous_fe", "migrations",
                                   "rollback", "backup", "result"])
 
     def test_table(self):

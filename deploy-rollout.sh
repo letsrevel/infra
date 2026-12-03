@@ -161,12 +161,18 @@ deploy() {
         # in this output. --no-deps: do not touch web again. A failure here does not
         # fail the deploy, because the new release is already live. The status check
         # shows which tasks need attention.
-        echo -e "${YELLOW}Running post-deploy tasks...${NC}"
-        if ! docker compose run --rm --no-deps post_deploy; then
-            echo -e "${RED}WARNING: the post-deploy runner did not finish. Read its output above.${NC}"
-        fi
-        if ! docker compose run --rm --no-deps post_deploy python manage.py post_deploy_status --check; then
-            echo -e "${RED}WARNING: post-deploy tasks need attention (see the status above).${NC}"
+        # A rollback (revelctl rollback) sets REVEL_SKIP_POST_DEPLOY=1: the tasks of a
+        # newer release must not run against older code.
+        if [ "${REVEL_SKIP_POST_DEPLOY:-}" = "1" ]; then
+            echo -e "${YELLOW}Skipping post-deploy tasks (REVEL_SKIP_POST_DEPLOY=1, rollback).${NC}"
+        else
+            echo -e "${YELLOW}Running post-deploy tasks...${NC}"
+            if ! docker compose run --rm --no-deps post_deploy; then
+                echo -e "${RED}WARNING: the post-deploy runner did not finish. Read its output above.${NC}"
+            fi
+            if ! docker compose run --rm --no-deps post_deploy python manage.py post_deploy_status --check; then
+                echo -e "${RED}WARNING: post-deploy tasks need attention (see the status above).${NC}"
+            fi
         fi
     else
         echo -e "${GREEN}Backend image unchanged — skipping web/celery_default/celery_webhooks/beat/telegram.${NC}"
