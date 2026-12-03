@@ -76,7 +76,9 @@ The wizard asks for one Google OAuth client and uses it for two separate toggles
 
 The producer chooses the queue. For this reason `docker-compose.yml` sets `WEBHOOKS_QUEUE=webhooks` on every backend service (`web`, `celery_default`, `beat`, `telegram`, `post_deploy`) and on `celery_webhooks`. `WEBHOOKS_QUEUE` is not in `.env.example` on purpose. If you upgrade the image without this compose file, the variable is not set and the backend sends webhook deliveries to the default queue, so they are still delivered.
 
-The other `WEBHOOKS_*` variables and `WEBHOOK_DELIVERY_RETENTION_DAYS` are in `.env.example` with safe defaults (the generic webhooks feature is off). `WEBHOOKS_CONCURRENCY`, `WEBHOOKS_MEM_LIMIT` and `WEBHOOKS_CPU_LIMIT` size the worker. The backend ignores all of these until it ships webhook support. The `observability` profile alerts on the queue length (see `ALERTING_SETUP.md`).
+The other `WEBHOOKS_*` variables and `WEBHOOK_DELIVERY_RETENTION_DAYS` are in `.env.example` with safe defaults (the generic webhooks feature is off). `WEBHOOKS_CONCURRENCY`, `WEBHOOKS_MEM_LIMIT` and `WEBHOOKS_CPU_LIMIT` size the worker. At concurrency 4 the worker uses about 1.05 GiB, so the memory limit default is `2g`; a `1g` limit gets it OOM-killed in a loop. Lower `WEBHOOKS_CONCURRENCY` before you lower the limit. The backend ignores all of these until it ships webhook support. The `observability` profile alerts on the queue length (see `ALERTING_SETUP.md`).
+
+To start one new service on a running stack (for example `celery_webhooks` after an upgrade), use `docker compose up -d --no-deps <service>`. Without `--no-deps`, Compose can also recreate its dependencies (`revel_postgres`, `redis`), which restarts the database.
 
 ### Email
 
