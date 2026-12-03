@@ -263,11 +263,12 @@ def cmd_status(ctx: Ctx, args: argparse.Namespace) -> int:
         print(f"  {svc:<16} {d['state']:<10} {d['image']}  id={short_id(d['image_id'])}  "
               f"digest={d['digest'] or '-'}")
     if not args.no_migrations:
-        image = services.get("web", {}).get("image")
+        web = services.get("web", {})
+        image = web.get("image") if web.get("state") == "running" else None
         running = image_tag(image)
         print("Pending migrations (running web image): "
-              + (migrations_state(ctx, running) if _version(running.lstrip("v") if running else None)
-                 else f"unknown (no version tag on the running web image: {image or 'no web container'})"))
+              + (migrations_state(ctx, running) if _version(running.removeprefix("v") if running else None)
+                 else f"unknown (no running web image with a version tag: {image or 'web not running'})"))
     return 0
 
 
@@ -329,11 +330,15 @@ def _verify_dump(ctx: Ctx, path: str, rc: int) -> Optional[str]:
 
 
 def _apply_retention(directory: str, keep: int, new: str) -> None:
-    """Keep the new dump and the keep-1 newest others (by mtime). The new dump always stays, also
-    when an older file has a later mtime (a clock that moved back)."""
+    """Keep the new dump and the keep-1 newest others. Newest by the UTC time in the file name, then
+    by mtime, so a clock that moved back cannot keep an old file or remove the new one."""
     others = [os.path.join(directory, f) for f in os.listdir(directory)
               if f.endswith(".dump") and os.path.join(directory, f) != new]
-    others.sort(key=os.path.getmtime, reverse=True)
+
+    def age_key(path: str) -> tuple:
+        m = re.search(r"_(\d{8}T\d{6}Z)\.dump$", path)
+        return (m[1] if m else "", os.path.getmtime(path))
+    others.sort(key=age_key, reverse=True)
     for old in others[keep - 1:]:
         os.remove(old)
 

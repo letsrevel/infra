@@ -30,7 +30,7 @@ Tags can have a `v` prefix (`v3.2.0` and `3.2.0` are the same). `deploy` refuses
 ### `status`
 
 `status` reads `REVEL_TAG` and `REVEL_FRONTEND_TAG` from `.env` on the host (only these two keys) and shows each application service with its state, image, image ID and registry digest.
-It then runs `migrate --check` for the version tag of the running `web` image in a throwaway `post_deploy` container. When that image has no version tag (for example `latest`), the result is `unknown`. This check only reads the database. `--no-migrations` skips it.
+It then runs `migrate --check` for the version tag of the running `web` image in a throwaway `post_deploy` container. When `web` does not run, or its image has no version tag (for example `latest`), the result is `unknown`. This check only reads the database. `--no-migrations` skips it.
 
 ### `deploy`
 
@@ -85,7 +85,7 @@ A deploy takes a backup when migrations are pending or unknown, or when the `rol
 - The dump is `pg_dump -Fc` inside the `revel_postgres` container. The database user and name come from the container's environment, so `revelctl` never sees or prints the credentials.
 - The dump goes straight over `ssh` to the machine that runs `revelctl`, to `~/revel-backups/<target>/<target>_pre_<be tag>_<UTC time>.dump` (`manual` instead of the tag for `revelctl backup`). The directory has mode 0700 and the file mode 0600. `REVELCTL_BACKUP_DIR` changes the root directory.
 - `revelctl` checks the dump: `pg_dump` exit code 0, a size above 0, the `PGDMP` header, and then `pg_restore -l` must list its contents. It uses the local `pg_restore` when it is installed. If not, it sends the file back to the host and runs `pg_restore -l` in the `revel_postgres` container (this only lists the contents). If one check fails, the file is deleted and the deploy stops.
-- `revelctl` keeps the newest 14 dumps per target (`--keep N`) and deletes the older ones.
+- `revelctl` keeps the newest 14 dumps per target (`--keep N`) and deletes the older ones. It orders the dumps by the UTC time in the file name, and by the file time when the name has none. It always keeps the new dump.
 
 ### Restore a dump
 
@@ -109,7 +109,10 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
    Then check that the tag from step 1 knows every migration in the dump. A rollout can fail after its new `web` container applied migrations. The old image then keeps running on the newer schema, and a later dump holds that schema. Run these two commands on your machine:
    `ssh <host> "docker exec revel_postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d revel_restore -Atc \"SELECT app || chr(46) || name FROM django_migrations\"'" | sort > dump-migrations.txt`
    `ssh <host> "cd <path> && REVEL_TAG=<tag> docker compose run --rm --no-deps -T post_deploy python manage.py showmigrations --plan" | sed -E 's/^\[.\] +//' | sort > image-migrations.txt`
-   Then run `comm -23 dump-migrations.txt image-migrations.txt`. It must print nothing. If it prints a migration, the image is older than the dump. Do not continue. Look in the history for a `rollout failed` line before the dump's line, and ask the owner which tag to use. The live database has not changed yet. To start the services again, use the command above.
+   Then run this check on your machine. It must print `OK` and nothing else:
+   `test -s dump-migrations.txt && test -s image-migrations.txt && awk -F. 'NR==FNR { n = substr($2, 1, 4) + 0; if (n > max[$1]) max[$1] = n; next } ($1 in max) && substr($2, 1, 4) + 0 > max[$1] { print; found = 1 } END { exit found }' image-migrations.txt dump-migrations.txt && echo OK`.
+   The check prints each migration in the dump whose number is higher than the newest migration of that app in the image. It ignores old rows of removed or squashed migrations and of removed apps. If a command failed, a file is empty, or the dump has a newer migration, it prints no `OK`.
+   If it prints a migration, the image is older than the dump. Do not continue. Look in the history for a `rollout failed` line before the dump's line, and ask the owner which tag to use. The live database has not changed yet. To start the services again, use the command above.
 5. Replace the live database with `revel_restore`. A new database also removes the tables that newer migrations created:
    `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --force \"\$POSTGRES_DB\" && psql -U \"\$POSTGRES_USER\" -d postgres -c \"ALTER DATABASE revel_restore RENAME TO \$POSTGRES_DB\"'"`.
 6. Delete the copy of the dump: `ssh <host> "docker exec revel_postgres rm /tmp/restore.dump"`.

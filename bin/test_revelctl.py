@@ -600,6 +600,21 @@ class BackupFileTests(Base):
         self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
         self.assertIn(str(new), self.out)
 
+    def test_retention_orders_by_name_time_not_mtime(self):
+        d = Path(self.tmp.name, "prod")
+        d.mkdir()
+        stale = d / "prod_pre_3.0.0_20200101T000000Z.dump"
+        recent = d / "prod_pre_3.1.0_20261201T000000Z.dump"
+        for p in (stale, recent):
+            p.write_bytes(b"x")
+        os.utime(stale, (4_000_000_000, 4_000_000_000))
+        os.utime(recent, (1000, 1000))
+        code, _ = self.go(["backup", "--keep", "2"],
+                          extra=[("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))])
+        self.assertEqual(code, 0)
+        self.assertTrue(recent.exists())
+        self.assertFalse(stale.exists())
+
     def test_retention_keeps_new_dump_when_older_file_has_future_mtime(self):
         d = Path(self.tmp.name, "prod")
         d.mkdir()
@@ -725,6 +740,13 @@ class StatusTests(Base):
     def test_migration_check_unknown_for_untagged_image(self):
         latest = R(0, f"cw ghcr.io/letsrevel/revel:latest {OLD_ID}\n")
         code, runner = self.go(["status"], extra=[("docker inspect", latest)])
+        self.assertEqual(code, 0)
+        self.assertFalse(runner.find("migrate --check"))
+        self.assertIn("Pending migrations (running web image): unknown", self.out)
+
+    def test_migration_check_unknown_when_web_not_running(self):
+        exited = R(0, json.dumps([{"Service": "web", "ID": "cw", "State": "exited"}]))
+        code, runner = self.go(["status"], extra=[("docker compose ps", exited)])
         self.assertEqual(code, 0)
         self.assertFalse(runner.find("migrate --check"))
         self.assertIn("Pending migrations (running web image): unknown", self.out)
