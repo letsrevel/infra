@@ -514,9 +514,25 @@ class ReviewFixTests(RB):
         self.assertNotIn("a backup runs first if any are pending", self.out)
         self.assertEqual(self.out.count("Rollback:"), 1)
 
-    def test_deploy_to_older_target_points_to_rollback(self):
-        code, _ = self.go(["deploy", "--be", "3.1.0", "--dry-run"])
+    def test_deploy_to_older_target_refused_without_force(self):
+        for extra in ([], ["--dry-run"]):
+            code, runner = self.go(["deploy", "--be", "3.1.0", "--yes", *extra])
+            self.assertEqual(code, 2)
+            self.assertIn("this is a downgrade: use `revelctl rollback --be 3.1.0`", self.err)
+            self.assertIn("Use --force to deploy anyway.", self.err)
+            self.assert_untouched(runner)
+            self.assertFalse(runner.find("deploy-rollout"))
+
+    def test_deploy_unknown_order_not_refused(self):
+        code, _ = self.go(["deploy", "--be", "3.1.0", "--dry-run"], running="latest")
         self.assertEqual(code, 0, self.err)
+        self.assertIn("Version order unknown", self.out)
+
+    def test_deploy_to_older_target_points_to_rollback(self):
+        code, _ = self.go(["deploy", "--be", "3.1.0", "--dry-run", "--force"])
+        self.assertEqual(code, 0, self.err)
+        self.assertIn("WARNING:", self.out)
+        self.assertIn("Going on because of --force.", self.out)
         self.assertIn("'revelctl rollback' also checks restore-only releases", self.out)
         self.assertIn("a backup runs first if any are pending", self.out)
 

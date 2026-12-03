@@ -22,7 +22,7 @@ It replaces the old `deploy.sh` and `deploy-demo.sh` in the `revel-backend` chec
 revelctl status [--demo] [--no-migrations]   # running images, tags, digests, pending migrations
 revelctl history [--demo] [-n 20]            # the last deploys on that host
 revelctl backup [--demo] [--keep 14]         # database dump to this machine, by hand
-revelctl deploy --be 3.2.0 [--fe 2.41.0] [--dry-run] [--yes] [--keep 14] [--demo]
+revelctl deploy --be 3.2.0 [--fe 2.41.0] [--dry-run] [--yes] [--force] [--keep 14] [--demo]
 revelctl rollback [--be 3.1.0] [--fe 2.40.0] [--dry-run] [--yes] [--force] [--keep 14] [--demo]
 ```
 
@@ -40,6 +40,7 @@ It then runs `migrate --check` for the version tag of the running `web` image in
 1. It checks that both tags exist in `ghcr.io/letsrevel`. A missing tag stops the deploy before any host contact.
 2. With `--fe`, it checks that the host's `deploy-rollout.sh` accepts a frontend tag (see "Frontend pin").
 3. It reads the current state from the host (read-only) and shows the plan: current and target versions, and the target digests.
+   If the target backend is older than the running backend, it stops: use `revelctl rollback --be <tag>` (it checks restore-only releases, warns about unknown migrations and skips the post-deploy tasks). `--force` deploys anyway. When the order cannot be told, it does not stop.
 4. With `--dry-run` it stops here. A dry run changes nothing on the host.
 5. It asks `Deploy? [y/N]`. `--yes` skips the question. Without a terminal and without `--yes`, it stops.
 6. It pulls the target backend image. This does not change a running container.

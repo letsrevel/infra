@@ -487,7 +487,7 @@ class TocFallbackTests(Base):
 class RollbackTests(Base):
     def test_older_target_forces_backup_even_if_check_clean(self):
         rules = [("migrate --check", R(0)), ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
-        code, runner = self.go(["deploy", "--be", "3.0.9", "--yes"], extra=rules, reads=3)
+        code, runner = self.go(["deploy", "--be", "3.0.9", "--yes", "--force"], extra=rules, reads=3)
         self.assertEqual(code, 0)
         self.assertTrue(runner.find("pg_dump"))
         self.assertIn("Target is older than the running backend", self.out)
@@ -528,7 +528,7 @@ class RollbackTests(Base):
         ps = [("grep -E", R(0, "")),
               ("docker inspect", R(0, f"cw ghcr.io/letsrevel/revel:3.3.0 {OLD_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n")),
               ("migrate --check", R(0)), ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
-        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=ps)
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes", "--force"], extra=ps)
         self.assertEqual(code, 0)
         rec = self.history_record(runner)
         self.assertEqual((rec["rollback"], rec["previous_be"]), (True, None))
@@ -591,7 +591,7 @@ class RollbackTests(Base):
         self.assertFalse(runner.find("pg_dump"))
 
     def test_dry_run_plan_mentions_rollback(self):
-        self.go(["deploy", "--be", "3.0.9", "--dry-run"])
+        self.go(["deploy", "--be", "3.0.9", "--dry-run", "--force"])
         self.assertIn("Rollback: target is older than the running backend; a backup runs first.", self.out)
         self.go(["deploy", "--be", "3.2.0", "--dry-run"], extra=[("grep -E", R(0, "REVEL_TAG=latest\n"))])
         self.assertIn("Version order unknown (.env: latest, running image: ghcr.io/letsrevel/revel:3.1.0); a backup runs first.", self.out)

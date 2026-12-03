@@ -8,7 +8,7 @@
     bin/revelctl status [--demo] [--no-migrations]
     bin/revelctl history [--demo] [-n 20]
     bin/revelctl backup [--demo] [--keep 14]
-    bin/revelctl deploy --be 3.2.0 [--fe 2.41.0] [--dry-run] [--yes] [--keep 14] [--demo]
+    bin/revelctl deploy --be 3.2.0 [--fe 2.41.0] [--dry-run] [--yes] [--force] [--keep 14] [--demo]
     bin/revelctl rollback [--be 3.1.0] [--fe 2.40.0] [--dry-run] [--yes] [--force] [--keep 14] [--demo]
 """
 from __future__ import annotations
@@ -608,6 +608,12 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
     before = collect_services(ctx)
     previous, reason = running_be(tags, before)
     rollback = "unknown" if reason else is_rollback(previous, be)
+    if rollback is True:
+        msg = (f"{be} is older than the running backend {previous}: this is a downgrade: use "
+               f"`revelctl rollback --be {be}` (restore-only gate, unknown-migration warning, no post_deploy).")
+        if not args.force:
+            raise CtlError(f"{msg} Use --force to deploy anyway.", 2)
+        print(f"WARNING: {msg} Going on because of --force.")
     print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, previous)
     if args.dry_run:
         print("Dry run: nothing changed.")
@@ -750,6 +756,7 @@ def build_parser() -> argparse.ArgumentParser:
     dp.add_argument("--fe", help="frontend tag (prod only)")
     dp.add_argument("--dry-run", action="store_true", help="show the plan and stop")
     dp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    dp.add_argument("--force", action="store_true", help="deploy a backend older than the running one")
     dp.add_argument("--keep", type=_positive, default=14, help="dumps to keep (default 14)")
     rl = add("rollback", "roll back to an earlier backend version (the previous deploy by default)")
     rl.add_argument("--be", help="backend tag to roll back to (default: the previous successful deploy)")
