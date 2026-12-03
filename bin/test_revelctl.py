@@ -215,7 +215,14 @@ class DryRunTests(Base):
 
     def test_be_only_says_frontend_unchanged(self):
         self.go(["deploy", "--be", "v3.2.0", "--dry-run"])
-        self.assertIn("unchanged (not pinned)", self.out)
+        self.assertIn("Frontend: stays on 2.40.0 (not changed)", self.out)
+        self.assertNotIn("unchanged (not pinned)", self.out)
+
+    def test_unset_or_latest_frontend_follows_latest(self):
+        for env in ("REVEL_TAG=3.1.0\n", "REVEL_TAG=3.1.0\nREVEL_FRONTEND_TAG=latest\n"):
+            self.go(["deploy", "--be", "3.2.0", "--dry-run"], extra=[("grep -E", R(0, env))])
+            self.assertIn("Frontend: follows latest: the rollout ships a newer image if one was published",
+                          self.out)
 
 
 class DeployTests(Base):
@@ -332,7 +339,75 @@ class BackupGateTests(Base):
                                                 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"'])
 
 
+class TocFallbackTests(Base):
+    def run_deploy(self, local, remote, which="/usr/bin/pg_restore"):
+        rules = [("migrate --check", R(1)), ("migrate --plan", R(0, "x")), ("pg_dump", dump_ok),
+                 ("ssh revel docker exec -i revel_postgres pg_restore -l", remote)]
+        if which:
+            rules.insert(0, ("pg_restore -l /", local))
+        return self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules, which=which)
+
+    def test_local_fails_remote_ok_passes(self):
+        code, runner = self.run_deploy(R(1, "", "version mismatch"), R(0, "toc"))
+        self.assertEqual(code, 0)
+        self.assertTrue(runner.find("docker exec -i revel_postgres pg_restore -l"))
+        self.assertEqual(len(self.dumps()), 1)
+
+    def test_both_fail_aborts_with_reason(self):
+        code, runner = self.run_deploy(R(1, "", "local boom"), R(2, "", "earlier\nremote boom " + "x" * 300))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.dumps(), [])
+        self.assertIn("remote boom", self.err)
+        self.assertNotIn("x" * 201, self.err)
+        self.assertFalse(runner.find("deploy-rollout"))
+
+    def test_partial_toc_with_nonzero_exit_aborts_local_and_remote(self):
+        code, _ = self.run_deploy(R(1, "partial toc", "err"), R(1, "partial toc", "err2"))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.dumps(), [])
+        code, _ = self.run_deploy(None, R(1, "partial toc", "err"), which=None)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.dumps(), [])
+
+
+class RollbackTests(Base):
+    def test_older_target_forces_backup_even_if_check_clean(self):
+        rules = [("migrate --check", R(0)), ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
+        code, runner = self.go(["deploy", "--be", "3.0.9", "--yes"], extra=rules)
+        self.assertEqual(code, 0)
+        self.assertTrue(runner.find("pg_dump"))
+        self.assertIn("Target is older than the running backend", self.out)
+        self.assertEqual(self.history_record(runner)["migrations"], "unknown (rollback)")
+
+    def test_numeric_compare_not_string(self):
+        self.assertTrue(rc.is_rollback("3.10.0", "3.9.0"))
+        self.assertFalse(rc.is_rollback("3.9.0", "3.10.0"))
+        self.assertFalse(rc.is_rollback("3.1.0", "3.1.0"))
+        self.assertFalse(rc.is_rollback("latest", "3.0.0"))
+        self.assertFalse(rc.is_rollback(None, "3.0.0"))
+
+
+class HistoryRecordTests(Base):
+    def test_previous_digests_recorded(self):
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--fe", "2.41.0", "--yes"],
+                               extra=[("migrate --check", R(0))])
+        rec = self.history_record(runner)
+        self.assertEqual((rec["previous_be_digest"], rec["previous_fe_digest"]), ("sha256:oldbe", "sha256:oldfe"))
+
+
 class BackupFileTests(Base):
+    def test_existing_name_is_a_clear_error(self):
+        import datetime as dt
+        fixed = dt.datetime(2026, 12, 3, 10, 0, 0, tzinfo=dt.timezone.utc)
+        for _ in range(2):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                code = rc.main(["backup"], runner=FakeRunner([("pg_dump", dump_ok), ("pg_restore -l", R(0, "t"))]),
+                               registry=FakeRegistry(), backup_root=self.tmp.name, now=lambda: fixed,
+                               which=lambda _n: "/x")
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err.getvalue())
+        self.assertEqual(len(self.dumps()), 1)
+
     def test_modes_and_retention(self):
         d = Path(self.tmp.name, "prod")
         d.mkdir()
@@ -372,7 +447,8 @@ class PruneTests(Base):
             "ghcr.io/letsrevel/revel 3.1.0 aaaaaaaaaaaa 2026-11-01 10:00:00 +0000 UTC",
             "ghcr.io/letsrevel/revel 3.0.0 e4e4e4e4e4e4 2026-10-01 10:00:00 +0000 UTC",
             "ghcr.io/letsrevel/revel-frontend 2.41.0 dddddddddddd 2026-12-03 10:00:00 +0000 UTC",
-            "ghcr.io/letsrevel/revel-frontend 2.40.0 cccccccccccc 2026-11-01 10:00:00 +0000 UTC",
+            "ghcr.io/letsrevel/revel-frontend 2.40.0 cccccccccccc 2026-09-01 10:00:00 +0000 UTC",
+            "ghcr.io/letsrevel/revel-frontend 2.39.0 f3f3f3f3f3f3 2026-09-15 10:00:00 +0000 UTC",
             "ghcr.io/letsrevel/revel-frontend 2.31.0 f2f2f2f2f2f2 2026-10-15 10:00:00 +0000 UTC",
             "ghcr.io/letsrevel/revel-frontend 2.30.0 f1f1f1f1f1f1 2026-10-01 10:00:00 +0000 UTC",
             "postgres 16 999999999999 2020-01-01 00:00:00 +0000 UTC",
@@ -381,7 +457,7 @@ class PruneTests(Base):
                                extra=[("migrate --check", R(0)), ("docker image ls", R(0, ls))])
         self.assertEqual(code, 0)
         removed = {c[2].rsplit(" ", 1)[1] for c in runner.find("docker image rm")}
-        self.assertEqual(removed, {"e3e3e3e3e3e3", "e4e4e4e4e4e4", "f1f1f1f1f1f1"})
+        self.assertEqual(removed, {"e3e3e3e3e3e3", "e4e4e4e4e4e4", "f3f3f3f3f3f3"})
         self.assertNotIn("aaaaaaaaaaaa", removed)
         self.assertNotIn("cccccccccccc", removed)
         self.assertNotIn("999999999999", removed)
@@ -391,7 +467,50 @@ class PruneTests(Base):
             self.assertNotIn(" -f", c)
 
 
+    def test_rm_failure_warning_has_docker_message(self):
+        ls = "\n".join(f"ghcr.io/letsrevel/revel 1.0.{i} {i:x}{i:x}{i:x}{i:x}{i:x}{i:x}{i:x}{i:x}{i:x}{i:x}{i:x}{i:x} 2026-01-0{i} 10:00:00 +0000 UTC" for i in range(1, 6))
+        code, _ = self.go(["deploy", "--be", "3.2.0", "--yes"],
+                          extra=[("migrate --check", R(0)), ("docker image ls", R(0, ls)),
+                                 ("docker image rm", R(1, "", "Error: image is being used\nsecond"))])
+        self.assertEqual(code, 0)
+        self.assertIn("image is being used", self.err)
+        self.assertNotIn("second", self.err)
+
+
 class StatusTests(Base):
+    def test_inspect_matched_by_id_and_running_preferred(self):
+        ps = json.dumps([{"Service": "web", "ID": "dead", "State": "exited"},
+                         {"Service": "web", "ID": "live", "State": "running"},
+                         {"Service": "frontend", "ID": "gone", "State": "running"}])
+        inspect = (f"live00ff ghcr.io/letsrevel/revel:3.2.0 {NEW_ID}\n"
+                   f"dead11ee ghcr.io/letsrevel/revel:3.0.0 {OLD_ID}\n")
+        rules = [("docker compose ps", R(0, ps)), ("docker inspect", R(0, inspect)),
+                 ("docker image inspect", R(0, f'{NEW_ID} ["ghcr.io/letsrevel/revel@sha256:newbe"]\n'))]
+        ctx = rc.Ctx(FakeRunner(rules), FakeRegistry(), rc.PROD, self.tmp.name)
+        info = rc.collect_services(ctx)
+        self.assertEqual(info["web"]["image"], "ghcr.io/letsrevel/revel:3.2.0")
+        self.assertEqual(info["web"]["state"], "running")
+        self.assertEqual(info["web"]["digest"], "sha256:newbe")
+        self.assertNotIn("frontend", info)  # no inspect line: skipped, not mis-paired
+
+    def test_ps_failure_raises(self):
+        ctx = rc.Ctx(FakeRunner([("docker compose ps", R(255, "", "ssh: no route"))]), FakeRegistry(),
+                     rc.PROD, self.tmp.name)
+        with self.assertRaisesRegex(rc.CtlError, "no route"):
+            rc.collect_services(ctx)
+
+    def test_env_read_ssh_failure_raises_and_stops_deploy(self):
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"],
+                               extra=[("grep -E", R(255, "", "Connection refused"))])
+        self.assertEqual(code, 1)
+        self.assertIn("Connection refused", self.err)
+        self.assertFalse(runner.find("pull"))
+
+    def test_env_grep_no_match_is_fine(self):
+        code, _ = self.go(["status", "--no-migrations"], extra=[("grep -E", R(1))])
+        self.assertEqual(code, 0)
+        self.assertIn("(not set)", self.out)
+
     def test_never_reads_whole_env(self):
         code, runner = self.go(["status"], extra=[("migrate --check", R(1))])
         self.assertEqual(code, 0)
@@ -421,6 +540,20 @@ class StatusTests(Base):
 
 
 class HistoryTests(Base):
+    def test_ssh_failure_is_an_error(self):
+        code, _ = self.go(["history"], rules=[("tail", R(255, "", "ssh: timeout"))])
+        self.assertEqual(code, 1)
+        self.assertNotIn("No deploys recorded yet", self.out)
+        self.assertIn("timeout", self.err)
+
+    def test_columns_include_previous(self):
+        line = json.dumps({"time": "t", "who": "me", "be": "3.2.0", "previous_be": "3.1.0",
+                           "previous_fe": "2.40.0", "result": "ok"})
+        self.go(["history"], rules=[("tail", R(0, line))])
+        header = self.out.splitlines()[0].split()
+        self.assertEqual(header, ["time", "who", "be", "fe", "previous_be", "previous_fe", "migrations",
+                                  "backup", "result"])
+
     def test_table(self):
         line = json.dumps({"time": "2026-12-03T10:00:00Z", "who": "me", "be": "3.2.0", "fe": None,
                            "migrations": "none", "backup": None, "result": "ok"})

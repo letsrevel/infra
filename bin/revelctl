@@ -187,9 +187,16 @@ def parse_ps(text: str) -> list[dict]:
         return rows
 
 
+def _last_line(text: str, limit: int = 200) -> str:
+    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    return lines[-1][:limit] if lines else "no error output"
+
+
 def read_env_tags(ctx: Ctx) -> dict[str, str]:
     """Reads only the two REVEL_*TAG keys from .env. Never reads or prints the rest."""
     res = rrun(ctx, ENV_GREP)
+    if res.returncode not in (0, 1):
+        raise CtlError(f"Cannot read the tags on the host (exit {res.returncode}): {_last_line(res.stderr)}")
     tags: dict[str, str] = {}
     for line in res.stdout.splitlines():
         key, _, val = line.removeprefix("export ").partition("=")
@@ -201,22 +208,26 @@ def read_env_tags(ctx: Ctx) -> dict[str, str]:
 def collect_services(ctx: Ctx) -> dict[str, dict]:
     """service -> {state, image, image_id, digest}. Read-only docker calls."""
     res = rrun(ctx, "docker compose ps -a --format json")
+    if res.returncode != 0:
+        raise CtlError(f"docker compose ps failed (exit {res.returncode}): {_last_line(res.stderr)}")
     rows = [r for r in parse_ps(res.stdout) if r.get("Service") in SERVICES and r.get("ID")]
     info: dict[str, dict] = {}
     if not rows:
         return info
-    ids = [r["ID"] for r in rows]
+    rows.sort(key=lambda r: r.get("State") != "running")  # stable: running containers first
     ins = rrun(ctx, "docker inspect --format '{{.Id}} {{.Config.Image}} {{.Image}}' "
-                    + " ".join(shlex.quote(i) for i in ids))
-    lines = ins.stdout.strip().splitlines()
+                    + " ".join(shlex.quote(r["ID"]) for r in rows))
+    parsed = [ln.split() for ln in ins.stdout.strip().splitlines()]
     image_ids: list[str] = []
-    for row, line in zip(rows, lines):
-        parts = line.split()
-        if len(parts) < 3:
+    for row in rows:
+        if row["Service"] in info:
             continue
-        info[row["Service"]] = {"state": row.get("State", "?"), "image": parts[1], "image_id": parts[2],
+        match = next((p for p in parsed if len(p) >= 3 and p[0].startswith(row["ID"])), None)
+        if match is None:
+            continue
+        info[row["Service"]] = {"state": row.get("State", "?"), "image": match[1], "image_id": match[2],
                                 "digest": None}
-        image_ids.append(parts[2])
+        image_ids.append(match[2])
     if image_ids:
         img = rrun(ctx, "docker image inspect --format '{{.Id}} {{json .RepoDigests}}' "
                         + " ".join(shlex.quote(i) for i in dict.fromkeys(image_ids)))
@@ -268,10 +279,12 @@ def cmd_history(ctx: Ctx, args: argparse.Namespace) -> int:
             rows.append(json.loads(line))
         except json.JSONDecodeError:
             continue
+    if res.returncode not in (0, 1):
+        raise CtlError(f"Cannot read the history on the host (exit {res.returncode}): {_last_line(res.stderr)}")
     if res.returncode != 0 or not rows:
         print("No deploys recorded yet.")
         return 0
-    cols = ["time", "who", "be", "fe", "migrations", "backup", "result"]
+    cols = ["time", "who", "be", "fe", "previous_be", "previous_fe", "migrations", "backup", "result"]
     table = [cols] + [[str(r.get(c) if r.get(c) is not None else "-") for c in cols] for r in rows]
     widths = [max(len(row[i]) for row in table) for i in range(len(cols))]
     for row in table:
@@ -281,12 +294,18 @@ def cmd_history(ctx: Ctx, args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- backup
 
-def _toc_check(ctx: Ctx, path: str) -> bool:
+def _toc_check(ctx: Ctx, path: str) -> Optional[str]:
+    """Lists the dump TOC. Returns None on success or the last stderr line of the failed check."""
+    reason = None
     if ctx.which("pg_restore"):
         res = ctx.runner.run(["pg_restore", "-l", path])
-    else:
-        res = ctx.runner.run(["ssh", ctx.target.host, RESTORE_LIST_CMD], input_file=path)
-    return res.returncode == 0 and bool(res.stdout.strip())
+        if res.returncode == 0 and res.stdout.strip():
+            return None
+        reason = _last_line(res.stderr)  # a local failure may be a version mismatch: try the container
+    res = ctx.runner.run(["ssh", ctx.target.host, RESTORE_LIST_CMD], input_file=path)
+    if res.returncode == 0 and res.stdout.strip():
+        return None
+    return _last_line(res.stderr) if res.stderr.strip() or reason is None else reason
 
 
 def _verify_dump(ctx: Ctx, path: str, rc: int) -> Optional[str]:
@@ -298,8 +317,9 @@ def _verify_dump(ctx: Ctx, path: str, rc: int) -> Optional[str]:
     with open(path, "rb") as fh:
         if fh.read(5) != b"PGDMP":
             return "dump has no PGDMP header"
-    if not _toc_check(ctx, path):
-        return "pg_restore could not list the dump"
+    toc_err = _toc_check(ctx, path)
+    if toc_err is not None:
+        return f"pg_restore could not list the dump ({toc_err})"
     return None
 
 
@@ -318,7 +338,10 @@ def run_backup(ctx: Ctx, be_label: str, keep: int) -> str:
     stamp = ctx.now().strftime("%Y%m%dT%H%M%SZ")
     label = re.sub(r"[^A-Za-z0-9.-]", "_", be_label)
     path = os.path.join(directory, f"{ctx.target.name}_pre_{label}_{stamp}.dump")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise CtlError(f"A backup with this name already exists: {path}; wait a second and retry.")
     try:
         with os.fdopen(fd, "wb") as fh:
             res = ctx.runner.run(["ssh", ctx.target.host, DUMP_CMD], stdout_file=fh)
@@ -368,10 +391,13 @@ def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, 
     t = ctx.target
     print(f"Target:   {t.name} ({t.host}:{t.path})")
     print(f"Backend:  {tags.get('REVEL_TAG', '?')} -> {be} ({digests['be']})")
+    cur_fe = tags.get("REVEL_FRONTEND_TAG") or "latest"
     if fe:
-        print(f"Frontend: {tags.get('REVEL_FRONTEND_TAG', '?')} -> {fe} ({digests['fe']})")
+        print(f"Frontend: {cur_fe} -> {fe} ({digests['fe']})")
+    elif cur_fe == "latest":
+        print("Frontend: follows latest: the rollout ships a newer image if one was published")
     else:
-        print("Frontend: unchanged (not pinned)")
+        print(f"Frontend: stays on {cur_fe} (not changed)")
     print("Pending migrations: checked after confirmation; a backup runs first if any are pending.")
     print(f"Prune: keeps the newest {KEEP_IMAGES} images per repository, plus the previous and new "
           f"running images. Backups kept: {keep}.")
@@ -384,6 +410,17 @@ def confirm(ctx: Ctx, yes: bool) -> None:
         raise CtlError("No terminal to confirm on. Use --yes to deploy without a prompt.", 2)
     if ctx.input_fn("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
         raise CtlError("Aborted.", 1)
+
+
+def _version(tag: Optional[str]) -> Optional[tuple]:
+    if not tag or not TAG_RE.match(tag):
+        return None
+    return tuple(int(x) for x in tag.split("-", 1)[0].split("."))
+
+
+def is_rollback(previous: Optional[str], target: str) -> bool:
+    prev, new = _version(previous), _version(target)
+    return prev is not None and new is not None and new < prev
 
 
 def check_target_migrations(ctx: Ctx, be: str) -> str:
@@ -418,8 +455,10 @@ def prune_images(ctx: Ctx, protected: set[str]) -> None:
         for iid in seen:
             if iid in newest or iid in protected:
                 continue
-            if rrun(ctx, f"docker image rm {shlex.quote(iid)}").returncode != 0:
-                print(f"Warning: could not remove image {iid} (in use?).", file=sys.stderr)
+            rm = rrun(ctx, f"docker image rm {shlex.quote(iid)}")
+            if rm.returncode != 0:
+                first = (rm.stderr.strip().splitlines() or ["no error output"])[0][:200]
+                print(f"Warning: could not remove image {iid}: {first}", file=sys.stderr)
 
 
 def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
@@ -444,12 +483,18 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
         "time": ctx.now().strftime("%Y-%m-%dT%H:%M:%SZ"), "who": os.environ.get("USER") or "unknown",
         "target": ctx.target.name, "be": be, "fe": fe, "be_digest": digests["be"],
         "fe_digest": digests["fe"], "previous_be": tags.get("REVEL_TAG"),
-        "previous_fe": tags.get("REVEL_FRONTEND_TAG"), "migrations": "unknown", "backup": None,
+        "previous_fe": tags.get("REVEL_FRONTEND_TAG"),
+        "previous_be_digest": before.get("web", {}).get("digest"),
+        "previous_fe_digest": before.get("frontend", {}).get("digest"), "migrations": "unknown", "backup": None,
         "result": "ok"}
 
     if rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
         raise CtlError("Pull of the backend image failed. No rollout done.")
     record["migrations"] = check_target_migrations(ctx, be)
+    if is_rollback(tags.get("REVEL_TAG"), be):
+        print("Target is older than the running backend: the schema may be ahead of this code; "
+              "a backup runs first.")
+        record["migrations"] = "unknown (rollback)"
     if record["migrations"] != "none":
         try:
             record["backup"] = run_backup(ctx, be, args.keep)
@@ -464,7 +509,11 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
     rc = rrun(ctx, cmd, stream=True).returncode
     if rc != 0:
         record["result"] = f"rollout failed (exit {rc})"
-    after = collect_services(ctx)
+    try:
+        after = collect_services(ctx)
+    except CtlError as exc:
+        print(f"Warning: cannot read the running images after the rollout: {exc}", file=sys.stderr)
+        after = {}
     for key, svc in (("be_digest", "web"), ("fe_digest", "frontend")):
         if svc in after and after[svc]["digest"]:
             record[key] = after[svc]["digest"]
