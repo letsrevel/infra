@@ -263,9 +263,11 @@ def cmd_status(ctx: Ctx, args: argparse.Namespace) -> int:
         print(f"  {svc:<16} {d['state']:<10} {d['image']}  id={short_id(d['image_id'])}  "
               f"digest={d['digest'] or '-'}")
     if not args.no_migrations:
-        running = tags.get("REVEL_TAG")
-        print("Pending migrations (running tag): "
-              + (migrations_state(ctx, running) if running else "unknown (REVEL_TAG not set)"))
+        image = services.get("web", {}).get("image")
+        running = image_tag(image)
+        print("Pending migrations (running web image): "
+              + (migrations_state(ctx, running) if _version(running.lstrip("v") if running else None)
+                 else f"unknown (no version tag on the running web image: {image or 'no web container'})"))
     return 0
 
 
@@ -326,10 +328,13 @@ def _verify_dump(ctx: Ctx, path: str, rc: int) -> Optional[str]:
     return None
 
 
-def _apply_retention(directory: str, keep: int) -> None:
-    dumps = [os.path.join(directory, f) for f in os.listdir(directory) if f.endswith(".dump")]
-    dumps.sort(key=os.path.getmtime, reverse=True)
-    for old in dumps[keep:]:
+def _apply_retention(directory: str, keep: int, new: str) -> None:
+    """Keep the new dump and the keep-1 newest others (by mtime). The new dump always stays, also
+    when an older file has a later mtime (a clock that moved back)."""
+    others = [os.path.join(directory, f) for f in os.listdir(directory)
+              if f.endswith(".dump") and os.path.join(directory, f) != new]
+    others.sort(key=os.path.getmtime, reverse=True)
+    for old in others[keep - 1:]:
         os.remove(old)
 
 
@@ -355,7 +360,7 @@ def run_backup(ctx: Ctx, be_label: str, keep: int) -> str:
     if reason:
         _remove_quiet(path)
         raise CtlError(f"Backup failed: {reason}.")
-    _apply_retention(directory, keep)
+    _apply_retention(directory, keep, path)
     return path
 
 

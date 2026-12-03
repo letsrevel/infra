@@ -30,7 +30,7 @@ Tags can have a `v` prefix (`v3.2.0` and `3.2.0` are the same). `deploy` refuses
 ### `status`
 
 `status` reads `REVEL_TAG` and `REVEL_FRONTEND_TAG` from `.env` on the host (only these two keys) and shows each application service with its state, image, image ID and registry digest.
-It then runs `migrate --check` for the running backend tag in a throwaway `post_deploy` container. This check only reads the database. `--no-migrations` skips it.
+It then runs `migrate --check` for the version tag of the running `web` image in a throwaway `post_deploy` container. When that image has no version tag (for example `latest`), the result is `unknown`. This check only reads the database. `--no-migrations` skips it.
 
 ### `deploy`
 
@@ -96,6 +96,9 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
    Run `revelctl history [--demo]` and find the line whose `backup` is this file. In `deploy-history.jsonl` on the host, read `previous_be_image` on that line. This is the tag of the image that ran when `revelctl` took the dump. Do not use `previous_be`. It comes from `.env`, and a failed rollout can leave `.env` ahead of the running image.
    A `manual` dump from `revelctl backup` has no history line. Use the backend tag that ran when you took the dump (`revelctl status` at that time). If you do not know it, stop and ask the owner.
    If `previous_be_image` is `null` or `latest`, read `previous_be_digest` from `deploy-history.jsonl` on the host, then find the version tag with that digest: `ssh <host> "docker image ls --digests ghcr.io/letsrevel/revel"`. If no version tag has that digest, stop and ask the owner.
+   Then check that step 7 can run. This command changes nothing:
+   `ssh <host> "cd <path> && [ ! -L .env ] && { [ ! -d rotation ] || command -v flock >/dev/null; } && echo OK"`.
+   If it does not print `OK`, stop here. Replace a symlinked `.env` with a regular file, or install `flock` (package `util-linux`). Then start again at step 1.
 2. Stop and remove the containers that use the database. Step 7 creates them again on the right tag:
    `ssh <host> "cd <path> && docker compose rm -s -f web celery_default celery_webhooks beat telegram"`.
 3. Copy the dump into the database container:
@@ -103,6 +106,10 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
 4. Restore the dump into a new scratch database, `revel_restore`. The live database does not change in this step. The host needs free disk for a second copy of the database:
    `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --if-exists revel_restore && createdb -U \"\$POSTGRES_USER\" revel_restore && pg_restore --exit-on-error --single-transaction --no-owner -U \"\$POSTGRES_USER\" -d revel_restore /tmp/restore.dump'"`.
    If `pg_restore` fails, it stops at the first error and `revel_restore` stays empty. Do not continue. Keep the error output and ask the owner. To start the services again without a restore, run `ssh <host> "cd <path> && docker compose up -d --no-deps web celery_default celery_webhooks beat telegram"`.
+   Then check that the tag from step 1 knows every migration in the dump. A rollout can fail after its new `web` container applied migrations. The old image then keeps running on the newer schema, and a later dump holds that schema. Run these two commands on your machine:
+   `ssh <host> "docker exec revel_postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d revel_restore -Atc \"SELECT app || chr(46) || name FROM django_migrations\"'" | sort > dump-migrations.txt`
+   `ssh <host> "cd <path> && REVEL_TAG=<tag> docker compose run --rm --no-deps -T post_deploy python manage.py showmigrations --plan" | sed -E 's/^\[.\] +//' | sort > image-migrations.txt`
+   Then run `comm -23 dump-migrations.txt image-migrations.txt`. It must print nothing. If it prints a migration, the image is older than the dump. Do not continue. Look in the history for a `rollout failed` line before the dump's line, and ask the owner which tag to use. The live database has not changed yet. To start the services again, use the command above.
 5. Replace the live database with `revel_restore`. A new database also removes the tables that newer migrations created:
    `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --force \"\$POSTGRES_DB\" && psql -U \"\$POSTGRES_USER\" -d postgres -c \"ALTER DATABASE revel_restore RENAME TO \$POSTGRES_DB\"'"`.
 6. Delete the copy of the dump: `ssh <host> "docker exec revel_postgres rm /tmp/restore.dump"`.
@@ -110,6 +117,8 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
    - `.env` is a symlink. `sed -i` would replace the link with a file.
    - A `rotate.py` command runs. Run step 7 again after it ends.
    - `rotation/` exists and `flock` is not installed.
+
+   If the command stops here, the live database already holds the dump. Do not run the command from step 4: it starts the old tag on the restored schema. Fix the cause, then run step 7 again.
 
    `ssh <host> "cd <path> && [ ! -L .env ] && { [ ! -d rotation ] || { command -v flock >/dev/null && (umask 077 && : >>rotation/state.lock) && exec 9>>rotation/state.lock && flock -n 9; } || { echo 'Cannot lock rotation/state.lock: a rotate.py command runs, or flock is not installed.' >&2; exit 1; }; } && { grep -qE '^[[:space:]]*(export[[:space:]]+)?REVEL_TAG[[:space:]]*=' .env || echo 'REVEL_TAG=<tag>' >> .env; } && sed -i -E 's/^[[:space:]]*(export[[:space:]]+)?REVEL_TAG[[:space:]]*=.*/REVEL_TAG=<tag>/' .env && docker compose pull web && docker compose up -d --no-deps web celery_default celery_webhooks beat telegram"`.
    `web` runs `migrate` when it starts. With the matching tag there is nothing to apply.

@@ -600,6 +600,19 @@ class BackupFileTests(Base):
         self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
         self.assertIn(str(new), self.out)
 
+    def test_retention_keeps_new_dump_when_older_file_has_future_mtime(self):
+        d = Path(self.tmp.name, "prod")
+        d.mkdir()
+        future = d / "prod_pre_x_future.dump"
+        future.write_bytes(b"x")
+        os.utime(future, (4_000_000_000, 4_000_000_000))
+        code, _ = self.go(["backup", "--keep", "1"],
+                          extra=[("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))])
+        self.assertEqual(code, 0)
+        (left,) = self.dumps()
+        self.assertIn("prod_pre_manual_", left.name)
+        self.assertFalse(future.exists())
+
     def test_demo_uses_own_dir_and_host(self):
         code, runner = self.go(["backup", "--demo"], extra=[("pg_dump", dump_ok), ("pg_restore -l", R(0, "t"))])
         self.assertEqual(code, 0)
@@ -696,10 +709,25 @@ class StatusTests(Base):
         greps = [c for c in runner.remote() if ".env" in c]
         self.assertEqual(greps, ["grep -E '^[[:space:]]*(export[[:space:]]+)?REVEL_(FRONTEND_)?TAG[[:space:]]*=' .env"])
         self.assertIn("REVEL_TAG=3.1.0", self.out)
-        self.assertIn("Pending migrations (running tag): pending", self.out)
+        self.assertIn("Pending migrations (running web image): pending", self.out)
         self.assertIn("sha256:oldbe", self.out)
         self.assertIn(("REVEL_TAG=3.1.0 docker compose run --rm --no-deps -T post_deploy python manage.py "
                        "migrate --check"), runner.remote())
+
+    def test_migration_check_uses_running_image_not_env(self):
+        code, runner = self.go(["status"], extra=[("grep -E", R(0, "REVEL_TAG=3.3.0\n")), ("migrate --check", R(0))])
+        self.assertEqual(code, 0)
+        checks = [c for c in runner.remote() if "migrate --check" in c]
+        self.assertEqual(len(checks), 1)
+        self.assertTrue(checks[0].startswith("REVEL_TAG=3.1.0 "))
+        self.assertIn("Pending migrations (running web image): none", self.out)
+
+    def test_migration_check_unknown_for_untagged_image(self):
+        latest = R(0, f"cw ghcr.io/letsrevel/revel:latest {OLD_ID}\n")
+        code, runner = self.go(["status"], extra=[("docker inspect", latest)])
+        self.assertEqual(code, 0)
+        self.assertFalse(runner.find("migrate --check"))
+        self.assertIn("Pending migrations (running web image): unknown", self.out)
 
     def test_no_migrations_flag_and_ndjson_ps(self):
         ndjson = '{"Service":"web","ID":"cw","State":"running"}\n{"Service":"frontend","ID":"cf","State":"exited"}\n'
