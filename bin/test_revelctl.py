@@ -439,7 +439,18 @@ class BackupGateTests(Base):
         (call,) = runner.find("pg_dump")
         self.assertEqual(call[:2], ["ssh", "revel"])
         self.assertEqual(shlex.split(call[2]), ["docker", "exec", "revel_postgres", "sh", "-c",
-                                                'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"'])
+                                                'pg_dump -Fc --exclude-extension=postgis_tiger_geocoder '
+                                                '-N tiger -N tiger_data -U "$POSTGRES_USER" "$POSTGRES_DB"'])
+
+    def test_dump_leaves_out_the_tiger_geocoder(self):
+        # infra#109: the PG17/PostGIS 3.7 image has no postgis_tiger_geocoder, so a dump that holds it
+        # cannot be restored there.
+        _, runner = self.deploy_pending(dump_ok)
+        (call,) = runner.find("pg_dump")
+        inner = shlex.split(shlex.split(call[2])[-1])
+        self.assertIn("--exclude-extension=postgis_tiger_geocoder", inner)
+        for schema in ("tiger", "tiger_data"):
+            self.assertIn(["-N", schema], [inner[i:i + 2] for i in range(len(inner) - 1)])
 
 
 class TocFallbackTests(Base):

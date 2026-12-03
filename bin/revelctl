@@ -33,7 +33,10 @@ KEEP_IMAGES = 3
 # fullmatch, ASCII digits only: "$" would accept a trailing newline, and \d accepts non-ASCII digits.
 TAG_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?")
 HISTORY_FILE = "deploy-history.jsonl"
-DUMP_CMD = "docker exec revel_postgres sh -c 'pg_dump -Fc -U \"$POSTGRES_USER\" \"$POSTGRES_DB\"'"
+# The PG17/PostGIS 3.7 image has no postgis_tiger_geocoder, so a dump that holds it cannot be
+# restored there (infra#109). The app does not use the geocoder. pg_dump 17+ (--exclude-extension).
+DUMP_CMD = ("docker exec revel_postgres sh -c 'pg_dump -Fc --exclude-extension=postgis_tiger_geocoder "
+            "-N tiger -N tiger_data -U \"$POSTGRES_USER\" \"$POSTGRES_DB\"'")
 RESTORE_LIST_CMD = "docker exec -i revel_postgres pg_restore -l"
 MIGRATE_CHECK = "docker compose run --rm --no-deps -T post_deploy python manage.py migrate --check"
 MIGRATE_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.py migrate --plan"
