@@ -269,6 +269,23 @@ class DeployTests(Base):
         self.assertEqual((rec["result"], rec["be_digest"]), ("ok", "sha256:reg-revel-3.2.0"))
         self.assertFalse(runner.find("docker image ls"))
 
+    def test_prune_skipped_when_before_snapshot_lacks_web(self):
+        inspect = [R(0, f"cf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n"),
+                   R(0, f"cw ghcr.io/letsrevel/revel:3.2.0 {NEW_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.41.0 {FE_NEW}\n")]
+        rules = [("migrate --check", R(0)), ("docker image ls", R(0, "")), ("docker inspect", inspect)]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
+        self.assertEqual(code, 0)
+        self.assertIn("image prune skipped: the running images are unknown", self.err)
+        self.assertFalse(runner.find("docker image ls"))
+        self.assertFalse(runner.find("docker image rm"))
+
+    def test_prune_skipped_when_frontend_set_differs(self):
+        rules = [("migrate --check", R(0)), ("docker image ls", R(0, "")),
+                 ("docker compose ps", [R(0, ps_json()), R(0, ps_json(fe=False))])]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
+        self.assertIn("image prune skipped", self.err)
+        self.assertFalse(runner.find("docker image ls"))
+
     def test_history_write_failure_only_warns(self):
         code, _ = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=[("migrate --check", R(0)), ("printf", R(1))])
         self.assertEqual(code, 0)
@@ -388,14 +405,43 @@ class RollbackTests(Base):
         self.assertEqual(code, 0)
         self.assertTrue(runner.find("pg_dump"))
         self.assertIn("Target is older than the running backend", self.out)
-        self.assertEqual(self.history_record(runner)["migrations"], "unknown (rollback)")
+        rec = self.history_record(runner)
+        self.assertEqual((rec["migrations"], rec["rollback"]), ("none", True))
 
     def test_numeric_compare_not_string(self):
-        self.assertTrue(rc.is_rollback("3.10.0", "3.9.0"))
-        self.assertFalse(rc.is_rollback("3.9.0", "3.10.0"))
-        self.assertFalse(rc.is_rollback("3.1.0", "3.1.0"))
-        self.assertFalse(rc.is_rollback("latest", "3.0.0"))
-        self.assertFalse(rc.is_rollback(None, "3.0.0"))
+        self.assertIs(rc.is_rollback("3.10.0", "3.9.0"), True)
+        self.assertIs(rc.is_rollback("3.9.0", "3.10.0"), False)
+        self.assertIs(rc.is_rollback("3.1.0", "3.1.0"), False)
+        self.assertIs(rc.is_rollback("3.1.0-rc1", "3.1.0-rc1"), False)
+
+    def test_unknown_order(self):
+        for prev, new in (("latest", "3.0.0"), (None, "3.0.0"), ("", "3.0.0"), ("main", "3.0.0"),
+                          ("3.1.0", "3.1.0-rc1"), ("3.1.0-rc1", "3.1.0"), ("3.1.0-rc1", "3.1.0-rc2")):
+            self.assertEqual(rc.is_rollback(prev, new), "unknown", (prev, new))
+        self.assertEqual(rc.is_rollback("3.1.0", "weird"), "unknown")
+
+    def test_unknown_order_backs_up_and_records(self):
+        rules = [("migrate --check", R(0)), ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules + [("grep -E", R(0, "REVEL_TAG=latest\n"))])
+        self.assertEqual(code, 0)
+        self.assertTrue(runner.find("pg_dump"))
+        self.assertIn("Cannot tell if the target is older than the running backend (latest); a backup runs first.", self.out)
+        rec = self.history_record(runner)
+        self.assertEqual((rec["migrations"], rec["rollback"]), ("none", "unknown"))
+
+    def test_newer_target_records_rollback_false(self):
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=[("migrate --check", R(0))])
+        self.assertIs(self.history_record(runner)["rollback"], False)
+        self.assertFalse(runner.find("pg_dump"))
+
+    def test_dry_run_plan_mentions_rollback(self):
+        self.go(["deploy", "--be", "3.0.9", "--dry-run"])
+        self.assertIn("Rollback: target is older than the running backend; a backup runs first.", self.out)
+        self.go(["deploy", "--be", "3.2.0", "--dry-run"], extra=[("grep -E", R(0, "REVEL_TAG=latest\n"))])
+        self.assertIn("Version order unknown (running: latest); a backup runs first.", self.out)
+        self.go(["deploy", "--be", "3.2.0", "--dry-run"])
+        self.assertNotIn("Rollback", self.out)
+        self.assertNotIn("order unknown", self.out)
 
 
 class HistoryRecordTests(Base):
@@ -517,6 +563,12 @@ class StatusTests(Base):
         self.assertIn("Connection refused", self.err)
         self.assertFalse(runner.find("pull"))
 
+    def test_env_spaces_and_export_are_parsed(self):
+        env = "REVEL_TAG = 3.3.0\nexport REVEL_FRONTEND_TAG = '2.5.0'  # pin\n"
+        self.go(["status", "--no-migrations"], extra=[("grep -E", R(0, env))])
+        self.assertIn("REVEL_TAG=3.3.0", self.out)
+        self.assertIn("REVEL_FRONTEND_TAG=2.5.0", self.out)
+
     def test_env_grep_no_match_is_fine(self):
         code, _ = self.go(["status", "--no-migrations"], extra=[("grep -E", R(1))])
         self.assertEqual(code, 0)
@@ -529,7 +581,7 @@ class StatusTests(Base):
             self.assertNotIn("cat", cmd.split())
             self.assertNotIn("cat .env", cmd)
         greps = [c for c in runner.remote() if ".env" in c]
-        self.assertEqual(greps, ["grep -E '^(export )?REVEL_(FRONTEND_)?TAG=' .env"])
+        self.assertEqual(greps, ["grep -E '^(export )?REVEL_(FRONTEND_)?TAG *=' .env"])
         self.assertIn("REVEL_TAG=3.1.0", self.out)
         self.assertIn("Pending migrations (running tag): pending", self.out)
         self.assertIn("sha256:oldbe", self.out)
@@ -557,25 +609,36 @@ class HistoryTests(Base):
         self.assertNotIn("No deploys recorded yet", self.out)
         self.assertIn("timeout", self.err)
 
+    def test_cd_failure_is_an_error(self):
+        code, _ = self.go(["history"], rules=[("tail", R(1, "", "cd: no such directory"))])
+        self.assertEqual(code, 1)
+        self.assertNotIn("No deploys recorded yet", self.out)
+        self.assertIn("no such directory", self.err)
+
     def test_columns_include_previous(self):
         line = json.dumps({"time": "t", "who": "me", "be": "3.2.0", "previous_be": "3.1.0",
                            "previous_fe": "2.40.0", "result": "ok"})
         self.go(["history"], rules=[("tail", R(0, line))])
         header = self.out.splitlines()[0].split()
         self.assertEqual(header, ["time", "who", "be", "fe", "previous_be", "previous_fe", "migrations",
-                                  "backup", "result"])
+                                  "rollback", "backup", "result"])
 
     def test_table(self):
         line = json.dumps({"time": "2026-12-03T10:00:00Z", "who": "me", "be": "3.2.0", "fe": None,
                            "migrations": "none", "backup": None, "result": "ok"})
         code, runner = self.go(["history", "-n", "5"], rules=[("tail", R(0, line + "\n"))])
         self.assertEqual(code, 0)
-        self.assertIn("tail -n 5 deploy-history.jsonl", runner.remote())
+        self.assertIn("{ test -f deploy-history.jsonl || exit 3; tail -n 5 deploy-history.jsonl; }", runner.remote())
         self.assertIn("3.2.0", self.out)
         self.assertIn("result", self.out)
 
     def test_missing_file(self):
-        code, _ = self.go(["history"], rules=[("tail", R(1, "", "No such file"))])
+        code, _ = self.go(["history"], rules=[("tail", R(3))])
+        self.assertEqual(code, 0)
+        self.assertIn("No deploys recorded yet", self.out)
+
+    def test_empty_file(self):
+        code, _ = self.go(["history"], rules=[("tail", R(0, "not json\n"))])
         self.assertEqual(code, 0)
         self.assertIn("No deploys recorded yet", self.out)
 

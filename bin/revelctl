@@ -36,7 +36,7 @@ DUMP_CMD = "docker exec revel_postgres sh -c 'pg_dump -Fc -U \"$POSTGRES_USER\" 
 RESTORE_LIST_CMD = "docker exec -i revel_postgres pg_restore -l"
 MIGRATE_CHECK = "docker compose run --rm --no-deps -T post_deploy python manage.py migrate --check"
 MIGRATE_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.py migrate --plan"
-ENV_GREP = "grep -E '^(export )?REVEL_(FRONTEND_)?TAG=' .env"
+ENV_GREP = "grep -E '^(export )?REVEL_(FRONTEND_)?TAG *=' .env"
 # deploy-rollout.sh takes a frontend tag only since infra#102; an older copy ignores it.
 FE_PIN_PROBE = "grep -qF 'frontend_tag' deploy-rollout.sh"
 
@@ -200,7 +200,7 @@ def read_env_tags(ctx: Ctx) -> dict[str, str]:
     tags: dict[str, str] = {}
     for line in res.stdout.splitlines():
         key, _, val = line.removeprefix("export ").partition("=")
-        if key in ("REVEL_TAG", "REVEL_FRONTEND_TAG"):
+        if (key := key.strip()) in ("REVEL_TAG", "REVEL_FRONTEND_TAG"):
             tags[key] = val.split("#")[0].strip().strip("'\"")
     return tags
 
@@ -272,19 +272,22 @@ def cmd_status(ctx: Ctx, args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------- history
 
 def cmd_history(ctx: Ctx, args: argparse.Namespace) -> int:
-    res = rrun(ctx, f"tail -n {int(args.n)} {HISTORY_FILE}")
+    res = rrun(ctx, f"{{ test -f {HISTORY_FILE} || exit 3; tail -n {int(args.n)} {HISTORY_FILE}; }}")
+    if res.returncode == 3:
+        print("No deploys recorded yet.")
+        return 0
+    if res.returncode != 0:
+        raise CtlError(f"Cannot read the history on the host (exit {res.returncode}): {_last_line(res.stderr)}")
     rows = []
     for line in res.stdout.splitlines():
         try:
             rows.append(json.loads(line))
         except json.JSONDecodeError:
             continue
-    if res.returncode not in (0, 1):
-        raise CtlError(f"Cannot read the history on the host (exit {res.returncode}): {_last_line(res.stderr)}")
-    if res.returncode != 0 or not rows:
+    if not rows:
         print("No deploys recorded yet.")
         return 0
-    cols = ["time", "who", "be", "fe", "previous_be", "previous_fe", "migrations", "backup", "result"]
+    cols = ["time", "who", "be", "fe", "previous_be", "previous_fe", "migrations", "rollback", "backup", "result"]
     table = [cols] + [[str(r.get(c) if r.get(c) is not None else "-") for c in cols] for r in rows]
     widths = [max(len(row[i]) for row in table) for i in range(len(cols))]
     for row in table:
@@ -387,7 +390,8 @@ def check_registry(ctx: Ctx, be: str, fe: Optional[str]) -> dict[str, Optional[s
     return digests
 
 
-def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, keep: int) -> None:
+def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, keep: int,
+               rollback: bool | str = False) -> None:
     t = ctx.target
     print(f"Target:   {t.name} ({t.host}:{t.path})")
     print(f"Backend:  {tags.get('REVEL_TAG', '?')} -> {be} ({digests['be']})")
@@ -398,6 +402,10 @@ def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, 
         print("Frontend: follows latest: the rollout ships a newer image if one was published")
     else:
         print(f"Frontend: stays on {cur_fe} (not changed)")
+    if rollback is True:
+        print("Rollback: target is older than the running backend; a backup runs first.")
+    elif rollback == "unknown":
+        print(f"Version order unknown (running: {tags.get('REVEL_TAG') or 'not set'}); a backup runs first.")
     print("Pending migrations: checked after confirmation; a backup runs first if any are pending.")
     print(f"Prune: keeps the newest {KEEP_IMAGES} images per repository, plus the previous and new "
           f"running images. Backups kept: {keep}.")
@@ -418,9 +426,23 @@ def _version(tag: Optional[str]) -> Optional[tuple]:
     return tuple(int(x) for x in tag.split("-", 1)[0].split("."))
 
 
-def is_rollback(previous: Optional[str], target: str) -> bool:
+def is_rollback(previous: Optional[str], target: str) -> bool | str:
+    """False: target same or newer. True: older. "unknown": the order cannot be told."""
+    if previous == target:
+        return False
     prev, new = _version(previous), _version(target)
-    return prev is not None and new is not None and new < prev
+    if prev is None or new is None or (prev == new and ("-" in previous or "-" in target)):
+        return "unknown"
+    return new < prev
+
+
+def rollback_notice(rollback: bool | str, previous: Optional[str]) -> Optional[str]:
+    if rollback is True:
+        return "Target is older than the running backend: the schema may be ahead of this code; a backup runs first."
+    if rollback == "unknown":
+        return (f"Cannot tell if the target is older than the running backend ({previous or 'not set'}); "
+                "a backup runs first.")
+    return None
 
 
 def check_target_migrations(ctx: Ctx, be: str) -> str:
@@ -473,7 +495,8 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
                        "repo on the host first, or deploy the backend only.", 2)
     tags = read_env_tags(ctx)
     before = collect_services(ctx)
-    print_plan(ctx, be, fe, digests, tags, args.keep)
+    rollback = is_rollback(tags.get("REVEL_TAG"), be)
+    print_plan(ctx, be, fe, digests, tags, args.keep, rollback)
     if args.dry_run:
         print("Dry run: nothing changed.")
         return 0
@@ -485,17 +508,16 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
         "fe_digest": digests["fe"], "previous_be": tags.get("REVEL_TAG"),
         "previous_fe": tags.get("REVEL_FRONTEND_TAG"),
         "previous_be_digest": before.get("web", {}).get("digest"),
-        "previous_fe_digest": before.get("frontend", {}).get("digest"), "migrations": "unknown", "backup": None,
+        "previous_fe_digest": before.get("frontend", {}).get("digest"), "migrations": "unknown",
+        "rollback": rollback, "backup": None,
         "result": "ok"}
 
     if rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
         raise CtlError("Pull of the backend image failed. No rollout done.")
     record["migrations"] = check_target_migrations(ctx, be)
-    if is_rollback(tags.get("REVEL_TAG"), be):
-        print("Target is older than the running backend: the schema may be ahead of this code; "
-              "a backup runs first.")
-        record["migrations"] = "unknown (rollback)"
-    if record["migrations"] != "none":
+    if note := rollback_notice(rollback, tags.get("REVEL_TAG")):
+        print(note)
+    if record["migrations"] != "none" or rollback is not False:
         try:
             record["backup"] = run_backup(ctx, be, args.keep)
             print(f"Backup written: {record['backup']}")
@@ -518,7 +540,8 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
         if svc in after and after[svc]["digest"]:
             record[key] = after[svc]["digest"]
     write_history(ctx, record)
-    if rc == 0 and not after:
+    known = "web" in before and "web" in after and ("frontend" in before) == ("frontend" in after)
+    if rc == 0 and not known:
         print("Warning: image prune skipped: the running images are unknown.", file=sys.stderr)
     elif rc == 0:
         protected = {short_id(d["image_id"]) for snap in (before, after) for s, d in snap.items()
