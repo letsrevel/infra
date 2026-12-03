@@ -258,6 +258,17 @@ class DeployTests(Base):
         self.assertEqual(code, 1)
         self.assertFalse(runner.find("deploy-rollout"))
 
+    def test_post_rollout_read_failure_warns_records_and_skips_prune(self):
+        rules = [("migrate --check", R(0)), ("docker image ls", R(0, "")),
+                 ("docker compose ps", [R(0, ps_json()), R(255, "", "ssh: connection reset")])]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
+        self.assertEqual(code, 0)
+        self.assertIn("connection reset", self.err)
+        self.assertIn("prune skipped", self.err)
+        rec = self.history_record(runner)
+        self.assertEqual((rec["result"], rec["be_digest"]), ("ok", "sha256:reg-revel-3.2.0"))
+        self.assertFalse(runner.find("docker image ls"))
+
     def test_history_write_failure_only_warns(self):
         code, _ = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=[("migrate --check", R(0)), ("printf", R(1))])
         self.assertEqual(code, 0)

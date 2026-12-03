@@ -518,7 +518,9 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
         if svc in after and after[svc]["digest"]:
             record[key] = after[svc]["digest"]
     write_history(ctx, record)
-    if rc == 0:
+    if rc == 0 and not after:
+        print("Warning: image prune skipped: the running images are unknown.", file=sys.stderr)
+    elif rc == 0:
         protected = {short_id(d["image_id"]) for snap in (before, after) for s, d in snap.items()
                      if s in ("web", "frontend")}
         prune_images(ctx, protected)
