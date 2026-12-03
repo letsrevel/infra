@@ -446,11 +446,13 @@ def image_tag(image: Optional[str]) -> Optional[str]:
 
 
 def running_be(tags: dict, before: dict) -> tuple[Optional[str], Optional[str]]:
-    """(previous version, reason the order is unknown). The .env tag wins; the image tag fills a gap."""
-    env, img = tags.get("REVEL_TAG"), image_tag(before.get("web", {}).get("image"))
+    """(previous version, reason the order is unknown). Known only when the running web image has a
+    version tag and .env is unset or agrees with it."""
+    env, image = tags.get("REVEL_TAG"), before.get("web", {}).get("image")
+    img = image_tag(image)
     strip = lambda t: t[1:] if t and t.startswith("v") else t
-    if env and img and strip(env) != strip(img) and _version(strip(env)) and _version(strip(img)):
-        return env, f".env: {env}, running image: {img}"
+    if not _version(strip(img)) or (env and strip(env) != strip(img)):
+        return env or img, f".env: {env or 'not set'}, running image: {image or 'unknown'}"
     return env or img, None
 
 
@@ -527,6 +529,7 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
         "time": ctx.now().strftime("%Y-%m-%dT%H:%M:%SZ"), "who": os.environ.get("USER") or "unknown",
         "target": ctx.target.name, "be": be, "fe": fe, "be_digest": digests["be"],
         "fe_digest": digests["fe"], "previous_be": tags.get("REVEL_TAG"),
+        "previous_be_image": image_tag(before.get("web", {}).get("image")),
         "previous_fe": tags.get("REVEL_FRONTEND_TAG"),
         "previous_be_digest": before.get("web", {}).get("digest"),
         "previous_fe_digest": before.get("frontend", {}).get("digest"), "migrations": "unknown",
@@ -536,6 +539,11 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
     if rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
         raise CtlError("Pull of the backend image failed. No rollout done.")
     record["migrations"] = check_target_migrations(ctx, be)
+    before2 = collect_services(ctx)
+    if (running_be(read_env_tags(ctx), before2) != (previous, reason)
+            or before2.get("web", {}).get("image_id") != before.get("web", {}).get("image_id")):
+        raise CtlError("The running backend changed since the plan (another deploy?). "
+                       "Nothing rolled out; run the deploy again.")
     if note := rollback_notice(rollback, previous, reason):
         print(note)
     if record["migrations"] != "none" or rollback is not False:

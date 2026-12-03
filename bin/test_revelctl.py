@@ -83,15 +83,17 @@ def dump_ok(argv, fh):
 
 
 def status_rules(after=True):
-    """Scripted read-only answers: the first read gives the old images, the second the new ones."""
+    """Scripted read-only answers: the first two reads (plan, recheck) give the old images, the third the new ones."""
+    old_ins = f"cw ghcr.io/letsrevel/revel:3.1.0 {OLD_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n"
+    old_img = f'{OLD_ID} ["ghcr.io/letsrevel/revel@sha256:oldbe"]\n{FE_OLD} ["ghcr.io/letsrevel/revel-frontend@sha256:oldfe"]\n'
     return [
         ("grep -E", R(0, "REVEL_TAG=3.1.0\nREVEL_FRONTEND_TAG=2.40.0\n")),
         ("docker compose ps", R(0, ps_json())),
         ("docker inspect", [
-            R(0, f"cw ghcr.io/letsrevel/revel:3.1.0 {OLD_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n"),
+            R(0, old_ins), R(0, old_ins),
             R(0, f"cw ghcr.io/letsrevel/revel:3.2.0 {NEW_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.41.0 {FE_NEW}\n")]),
         ("docker image inspect", [
-            R(0, f'{OLD_ID} ["ghcr.io/letsrevel/revel@sha256:oldbe"]\n{FE_OLD} ["ghcr.io/letsrevel/revel-frontend@sha256:oldfe"]\n'),
+            R(0, old_img), R(0, old_img),
             R(0, f'{NEW_ID} ["ghcr.io/letsrevel/revel@sha256:newbe"]\n{FE_NEW} ["ghcr.io/letsrevel/revel-frontend@sha256:newfe"]\n')]),
     ]
 
@@ -260,7 +262,7 @@ class DeployTests(Base):
 
     def test_post_rollout_read_failure_warns_records_and_skips_prune(self):
         rules = [("migrate --check", R(0)), ("docker image ls", R(0, "")),
-                 ("docker compose ps", [R(0, ps_json()), R(255, "", "ssh: connection reset")])]
+                 ("docker compose ps", [R(0, ps_json()), R(0, ps_json()), R(255, "", "ssh: connection reset")])]
         code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
         self.assertEqual(code, 0)
         self.assertIn("connection reset", self.err)
@@ -270,9 +272,11 @@ class DeployTests(Base):
         self.assertFalse(runner.find("docker image ls"))
 
     def test_prune_skipped_when_before_snapshot_lacks_web(self):
-        inspect = [R(0, f"cf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n"),
+        no_web = R(0, f"cf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n")
+        inspect = [no_web, no_web,
                    R(0, f"cw ghcr.io/letsrevel/revel:3.2.0 {NEW_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.41.0 {FE_NEW}\n")]
-        rules = [("migrate --check", R(0)), ("docker image ls", R(0, "")), ("docker inspect", inspect)]
+        rules = [("migrate --check", R(0)), ("docker image ls", R(0, "")), ("docker inspect", inspect),
+                 ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
         code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
         self.assertEqual(code, 0)
         self.assertIn("image prune skipped: the running images are unknown", self.err)
@@ -285,6 +289,22 @@ class DeployTests(Base):
         code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
         self.assertIn("image prune skipped", self.err)
         self.assertFalse(runner.find("docker image ls"))
+
+    def test_concurrent_change_before_backup_aborts(self):
+        newer = f"cw ghcr.io/letsrevel/revel:3.3.0 {NEW_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n"
+        rules = [("migrate --check", R(1)), ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc")),
+                 ("docker inspect", [R(0, f"cw ghcr.io/letsrevel/revel:3.1.0 {OLD_ID}\n"), R(0, newer)])]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
+        self.assertEqual(code, 1)
+        self.assertIn("The running backend changed since the plan", self.err)
+        self.assertFalse(runner.find("pg_dump"))
+        self.assertFalse(runner.find("deploy-rollout"))
+        self.assertFalse([c for c in runner.remote() if c.startswith("printf")])
+
+    def test_dry_run_has_no_recheck(self):
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(runner.find("docker compose ps")), 1)
 
     def test_history_write_failure_only_warns(self):
         code, _ = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=[("migrate --check", R(0)), ("printf", R(1))])
@@ -430,11 +450,11 @@ class RollbackTests(Base):
               ("docker inspect", R(0, f"cw ghcr.io/letsrevel/revel:3.3.0 {OLD_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n")),
               ("migrate --check", R(0)), ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
         self.go(["deploy", "--be", "3.2.0", "--dry-run"], extra=ps)
-        self.assertIn("Version order unknown (.env: 3.2.0, running image: 3.3.0); a backup runs first.", self.out)
+        self.assertIn("Version order unknown (.env: 3.2.0, running image: ghcr.io/letsrevel/revel:3.3.0); a backup runs first.", self.out)
         code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=ps)
         self.assertEqual(code, 0)
         self.assertTrue(runner.find("pg_dump"))
-        self.assertIn("(.env: 3.2.0, running image: 3.3.0)", self.out)
+        self.assertIn("(.env: 3.2.0, running image: ghcr.io/letsrevel/revel:3.3.0)", self.out)
         rec = self.history_record(runner)
         self.assertEqual((rec["rollback"], rec["previous_be"]), ("unknown", "3.2.0"))
 
@@ -449,6 +469,34 @@ class RollbackTests(Base):
         self.assertTrue(runner.find("pg_dump"))
         self.assertEqual(rc.image_tag("ghcr.io/letsrevel/revel@sha256:abc"), None)
         self.assertEqual(rc.image_tag("localhost:5000/revel"), None)
+
+    def unknown_with(self, env, inspect_out, text):
+        rules = [("grep -E", R(0, env)), ("docker inspect", R(0, inspect_out)), ("migrate --check", R(0)),
+                 ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
+        self.assertEqual(code, 0)
+        self.assertTrue(runner.find("pg_dump"))
+        self.assertIn(text, self.out)
+        self.assertEqual(self.history_record(runner)["rollback"], "unknown")
+
+    def test_untagged_latest_image_is_unknown(self):
+        self.unknown_with("REVEL_TAG=3.1.0\n", f"cw ghcr.io/letsrevel/revel:latest {OLD_ID}\n",
+                          "(.env: 3.1.0, running image: ghcr.io/letsrevel/revel:latest)")
+
+    def test_digest_only_image_is_unknown(self):
+        self.unknown_with("REVEL_TAG=3.1.0\n", f"cw ghcr.io/letsrevel/revel@sha256:abc {OLD_ID}\n",
+                          "running image: ghcr.io/letsrevel/revel@sha256:abc")
+
+    def test_web_missing_is_unknown(self):
+        self.unknown_with("REVEL_TAG=3.1.0\n", f"cf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n",
+                          "running image: unknown")
+
+    def test_running_be_function(self):
+        web = lambda i: {"web": {"image": i}}
+        self.assertEqual(rc.running_be({"REVEL_TAG": "3.1.0"}, web("x/revel:v3.1.0")), ("3.1.0", None))
+        self.assertEqual(rc.running_be({}, web("x/revel:3.1.0")), ("3.1.0", None))
+        self.assertEqual(rc.running_be({}, web("x/revel:latest"))[1], ".env: not set, running image: x/revel:latest")
+        self.assertIsNotNone(rc.running_be({"REVEL_TAG": "3.1.0"}, {})[1])
 
     def test_env_and_image_agree_no_backup(self):
         code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=[("migrate --check", R(0))])
@@ -467,7 +515,7 @@ class RollbackTests(Base):
         code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules + [("grep -E", R(0, "REVEL_TAG=latest\n"))])
         self.assertEqual(code, 0)
         self.assertTrue(runner.find("pg_dump"))
-        self.assertIn("Cannot tell if the target is older than the running backend (latest); a backup runs first.", self.out)
+        self.assertIn("Cannot tell if the target is older than the running backend (.env: latest, running image: ghcr.io/letsrevel/revel:3.1.0); a backup runs first.", self.out)
         rec = self.history_record(runner)
         self.assertEqual((rec["migrations"], rec["rollback"]), ("none", "unknown"))
 
@@ -480,7 +528,7 @@ class RollbackTests(Base):
         self.go(["deploy", "--be", "3.0.9", "--dry-run"])
         self.assertIn("Rollback: target is older than the running backend; a backup runs first.", self.out)
         self.go(["deploy", "--be", "3.2.0", "--dry-run"], extra=[("grep -E", R(0, "REVEL_TAG=latest\n"))])
-        self.assertIn("Version order unknown (running: latest); a backup runs first.", self.out)
+        self.assertIn("Version order unknown (.env: latest, running image: ghcr.io/letsrevel/revel:3.1.0); a backup runs first.", self.out)
         self.go(["deploy", "--be", "3.2.0", "--dry-run"])
         self.assertNotIn("Rollback", self.out)
         self.assertNotIn("order unknown", self.out)
@@ -492,6 +540,7 @@ class HistoryRecordTests(Base):
                                extra=[("migrate --check", R(0))])
         rec = self.history_record(runner)
         self.assertEqual((rec["previous_be_digest"], rec["previous_fe_digest"]), ("sha256:oldbe", "sha256:oldfe"))
+        self.assertEqual(rec["previous_be_image"], "3.1.0")
 
 
 class BackupFileTests(Base):
