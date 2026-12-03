@@ -71,7 +71,7 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 | `previous_be`, `previous_fe` | `REVEL_TAG` and `REVEL_FRONTEND_TAG` before the deploy (empty when `.env` did not set them) |
 | `previous_be_digest`, `previous_fe_digest` | the digests of the images that ran before the deploy |
 | `migrations` | `none`, `pending` or `unknown`: the result of `migrate --check` for the target |
-| `rollback` | `true`, `false` or `unknown`: whether the target is older than the running `REVEL_TAG`. It is `unknown` when the order cannot be told, for example when `.env` does not pin a version |
+| `rollback` | `true`, `false` or `unknown`: whether the target is older than the running `REVEL_TAG`. It is `unknown` when the order cannot be told: for example when `.env` pins no version, or when the `.env` tag and the tag of the running `web` image differ. When `.env` pins no version, `revelctl` uses the tag of the running image |
 | `backup` | the local path of the backup, or `null` |
 | `result` | `ok`, `rollout failed (exit N)` or `aborted: backup failed` |
 
@@ -95,18 +95,20 @@ In the commands, `<host>` and `<path>` are the ssh host and the path from the ta
    Run `revelctl history [--demo]` and find the line whose `backup` is this file. Its `previous_be` is the tag.
    A `manual` dump from `revelctl backup` has no history line. Use the backend tag that ran when you took the dump (`revelctl status` at that time). If you do not know it, stop and ask the owner.
    If `previous_be` is empty or `latest`, read `previous_be_digest` from `deploy-history.jsonl` on the host, then find the version tag with that digest: `ssh <host> "docker image ls --digests ghcr.io/letsrevel/revel"`. If no version tag has that digest, stop and ask the owner.
-2. Stop and remove the containers that use the database. Step 6 creates them again on the right tag:
+2. Stop and remove the containers that use the database. Step 7 creates them again on the right tag:
    `ssh <host> "cd <path> && docker compose rm -s -f web celery_default celery_webhooks beat telegram"`.
 3. Copy the dump into the database container:
    `cat <dump> | ssh <host> "docker exec -i revel_postgres sh -c 'cat > /tmp/restore.dump'"`.
-4. Replace the database with an empty one, then restore the dump into it. An empty database also removes the tables that newer migrations created:
-   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --force \"\$POSTGRES_DB\" && createdb -U \"\$POSTGRES_USER\" \"\$POSTGRES_DB\" && pg_restore --exit-on-error --single-transaction --no-owner -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" /tmp/restore.dump'"`.
-   If `pg_restore` fails, it stops and the database stays empty. Do not continue: fix the cause and run step 4 again.
-5. Delete the copy: `ssh <host> "docker exec revel_postgres rm /tmp/restore.dump"`.
-6. Set the tag from step 1 in `.env` and start the services on it:
-   `ssh <host> "cd <path> && grep -qE '^(export )?REVEL_TAG *=' .env || echo 'REVEL_TAG=<tag>' >> .env; sed -i -E 's/^(export )?REVEL_TAG *=.*/REVEL_TAG=<tag>/' .env && docker compose pull web && docker compose up -d --no-deps web celery_default celery_webhooks beat telegram"`.
+4. Restore the dump into a new scratch database, `revel_restore`. The live database does not change in this step. The host needs free disk for a second copy of the database:
+   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --if-exists revel_restore && createdb -U \"\$POSTGRES_USER\" revel_restore && pg_restore --exit-on-error --single-transaction --no-owner -U \"\$POSTGRES_USER\" -d revel_restore /tmp/restore.dump'"`.
+   If `pg_restore` fails, it stops at the first error and `revel_restore` stays empty. Do not continue. Keep the error output and ask the owner. To start the services again without a restore, run `ssh <host> "cd <path> && docker compose up -d --no-deps web celery_default celery_webhooks beat telegram"`.
+5. Replace the live database with `revel_restore`. A new database also removes the tables that newer migrations created:
+   `ssh <host> "docker exec revel_postgres sh -c 'dropdb -U \"\$POSTGRES_USER\" --force \"\$POSTGRES_DB\" && psql -U \"\$POSTGRES_USER\" -d postgres -c \"ALTER DATABASE revel_restore RENAME TO \$POSTGRES_DB\"'"`.
+6. Delete the copy of the dump: `ssh <host> "docker exec revel_postgres rm /tmp/restore.dump"`.
+7. Set the tag from step 1 in `.env` and start the services on it. The command stops if `.env` is a symlink, because `sed -i` would replace the link with a file:
+   `ssh <host> "cd <path> && [ ! -L .env ] && { grep -qE '^[[:space:]]*(export[[:space:]]+)?REVEL_TAG[[:space:]]*=' .env || echo 'REVEL_TAG=<tag>' >> .env; } && sed -i -E 's/^[[:space:]]*(export[[:space:]]+)?REVEL_TAG[[:space:]]*=.*/REVEL_TAG=<tag>/' .env && docker compose pull web && docker compose up -d --no-deps web celery_default celery_webhooks beat telegram"`.
    `web` runs `migrate` when it starts. With the matching tag there is nothing to apply.
-7. Check the result: `revelctl status [--demo]` must show the tag from step 1 and no pending migrations.
+8. Check the result: `revelctl status [--demo]` must show the tag from step 1 and no pending migrations.
 
 The demo may not run every service in these lists. Remove a name that `docker compose` does not know.
 

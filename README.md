@@ -157,7 +157,7 @@ Never regenerate the key in place. A new key invalidates every ID token already 
 
 ## Operations
 
-Deploy production and the demo from your own machine with [`bin/revelctl`](DEPLOY.md). It pins the backend and frontend versions, takes a database backup when migrations are pending or unknown, or when the target is older than the running backend, and records each deploy on the host:
+Deploy production and the demo from your own machine with [`bin/revelctl`](DEPLOY.md). It pins the backend and frontend versions and records each deploy on the host. It takes a database backup first when migrations are pending or unknown. It also takes one when the target is older than the running backend, or when it cannot tell the version order:
 
 ```bash
 revelctl deploy --be 3.2.0 --fe 2.41.0 --dry-run   # show the plan, change nothing

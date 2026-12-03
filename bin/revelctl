@@ -36,7 +36,7 @@ DUMP_CMD = "docker exec revel_postgres sh -c 'pg_dump -Fc -U \"$POSTGRES_USER\" 
 RESTORE_LIST_CMD = "docker exec -i revel_postgres pg_restore -l"
 MIGRATE_CHECK = "docker compose run --rm --no-deps -T post_deploy python manage.py migrate --check"
 MIGRATE_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.py migrate --plan"
-ENV_GREP = "grep -E '^(export )?REVEL_(FRONTEND_)?TAG *=' .env"
+ENV_GREP = "grep -E '^[[:space:]]*(export[[:space:]]+)?REVEL_(FRONTEND_)?TAG[[:space:]]*=' .env"
 # deploy-rollout.sh takes a frontend tag only since infra#102; an older copy ignores it.
 FE_PIN_PROBE = "grep -qF 'frontend_tag' deploy-rollout.sh"
 
@@ -199,7 +199,7 @@ def read_env_tags(ctx: Ctx) -> dict[str, str]:
         raise CtlError(f"Cannot read the tags on the host (exit {res.returncode}): {_last_line(res.stderr)}")
     tags: dict[str, str] = {}
     for line in res.stdout.splitlines():
-        key, _, val = line.removeprefix("export ").partition("=")
+        key, _, val = re.sub(r"^\s*(export\s+)?", "", line).partition("=")
         if (key := key.strip()) in ("REVEL_TAG", "REVEL_FRONTEND_TAG"):
             tags[key] = val.split("#")[0].strip().strip("'\"")
     return tags
@@ -391,7 +391,7 @@ def check_registry(ctx: Ctx, be: str, fe: Optional[str]) -> dict[str, Optional[s
 
 
 def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, keep: int,
-               rollback: bool | str = False) -> None:
+               rollback: bool | str = False, reason: Optional[str] = None, previous: Optional[str] = None) -> None:
     t = ctx.target
     print(f"Target:   {t.name} ({t.host}:{t.path})")
     print(f"Backend:  {tags.get('REVEL_TAG', '?')} -> {be} ({digests['be']})")
@@ -405,7 +405,7 @@ def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, 
     if rollback is True:
         print("Rollback: target is older than the running backend; a backup runs first.")
     elif rollback == "unknown":
-        print(f"Version order unknown (running: {tags.get('REVEL_TAG') or 'not set'}); a backup runs first.")
+        print(f"Version order unknown ({reason or 'running: ' + (previous or 'not set')}); a backup runs first.")
     print("Pending migrations: checked after confirmation; a backup runs first if any are pending.")
     print(f"Prune: keeps the newest {KEEP_IMAGES} images per repository, plus the previous and new "
           f"running images. Backups kept: {keep}.")
@@ -428,6 +428,8 @@ def _version(tag: Optional[str]) -> Optional[tuple]:
 
 def is_rollback(previous: Optional[str], target: str) -> bool | str:
     """False: target same or newer. True: older. "unknown": the order cannot be told."""
+    previous = previous[1:] if previous and previous.startswith("v") else previous
+    target = target[1:] if target.startswith("v") else target
     if previous == target:
         return False
     prev, new = _version(previous), _version(target)
@@ -436,9 +438,27 @@ def is_rollback(previous: Optional[str], target: str) -> bool | str:
     return new < prev
 
 
-def rollback_notice(rollback: bool | str, previous: Optional[str]) -> Optional[str]:
+def image_tag(image: Optional[str]) -> Optional[str]:
+    """The tag of 'repo:tag'. None when there is no tag or the image is a digest form."""
+    if not image or "@" in image:
+        return None
+    return image.rsplit("/", 1)[-1].partition(":")[2] or None
+
+
+def running_be(tags: dict, before: dict) -> tuple[Optional[str], Optional[str]]:
+    """(previous version, reason the order is unknown). The .env tag wins; the image tag fills a gap."""
+    env, img = tags.get("REVEL_TAG"), image_tag(before.get("web", {}).get("image"))
+    strip = lambda t: t[1:] if t and t.startswith("v") else t
+    if env and img and strip(env) != strip(img) and _version(strip(env)) and _version(strip(img)):
+        return env, f".env: {env}, running image: {img}"
+    return env or img, None
+
+
+def rollback_notice(rollback: bool | str, previous: Optional[str], reason: Optional[str] = None) -> Optional[str]:
     if rollback is True:
         return "Target is older than the running backend: the schema may be ahead of this code; a backup runs first."
+    if rollback == "unknown" and reason:
+        return f"Cannot tell if the target is older than the running backend ({reason}); a backup runs first."
     if rollback == "unknown":
         return (f"Cannot tell if the target is older than the running backend ({previous or 'not set'}); "
                 "a backup runs first.")
@@ -495,8 +515,9 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
                        "repo on the host first, or deploy the backend only.", 2)
     tags = read_env_tags(ctx)
     before = collect_services(ctx)
-    rollback = is_rollback(tags.get("REVEL_TAG"), be)
-    print_plan(ctx, be, fe, digests, tags, args.keep, rollback)
+    previous, reason = running_be(tags, before)
+    rollback = "unknown" if reason else is_rollback(previous, be)
+    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, previous)
     if args.dry_run:
         print("Dry run: nothing changed.")
         return 0
@@ -515,7 +536,7 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
     if rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
         raise CtlError("Pull of the backend image failed. No rollout done.")
     record["migrations"] = check_target_migrations(ctx, be)
-    if note := rollback_notice(rollback, tags.get("REVEL_TAG")):
+    if note := rollback_notice(rollback, previous, reason):
         print(note)
     if record["migrations"] != "none" or rollback is not False:
         try:
@@ -565,7 +586,7 @@ def build_parser() -> argparse.ArgumentParser:
     st = add("status", "show running images, tags and pending migrations")
     st.add_argument("--no-migrations", action="store_true", help="skip the migration check")
     hi = add("history", "show recent deploys")
-    hi.add_argument("-n", type=int, default=20, help="number of lines (default 20)")
+    hi.add_argument("-n", type=_positive, default=20, help="number of lines (default 20)")
     bk = add("backup", "dump the database to this machine")
     bk.add_argument("--keep", type=_positive, default=14, help="dumps to keep (default 14)")
     dp = add("deploy", "deploy pinned versions")

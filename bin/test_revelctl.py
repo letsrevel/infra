@@ -414,6 +414,48 @@ class RollbackTests(Base):
         self.assertIs(rc.is_rollback("3.1.0", "3.1.0"), False)
         self.assertIs(rc.is_rollback("3.1.0-rc1", "3.1.0-rc1"), False)
 
+    def test_v_prefix_is_stripped(self):
+        self.assertIs(rc.is_rollback("v3.2.0", "3.2.0"), False)
+        self.assertIs(rc.is_rollback("v3.2.0", "v3.1.0"), True)
+        self.assertIs(rc.is_rollback("3.1.0", "v3.2.0"), False)
+
+    def test_env_tag_parser_whitespace_and_last_wins(self):
+        env = "  REVEL_TAG\t=3.1.0\nexport\tREVEL_FRONTEND_TAG = 2.40.0\nREVEL_TAG=3.0.0\nexport  REVEL_TAG = '3.5.0' # c\n"
+        self.go(["status"], extra=[("grep -E", R(0, env))])
+        self.assertIn("REVEL_TAG=3.5.0", self.out)
+        self.assertIn("REVEL_FRONTEND_TAG=2.40.0", self.out)
+
+    def test_env_and_running_image_differ_is_unknown(self):
+        ps = [("grep -E", R(0, "REVEL_TAG=3.2.0\n")),
+              ("docker inspect", R(0, f"cw ghcr.io/letsrevel/revel:3.3.0 {OLD_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n")),
+              ("migrate --check", R(0)), ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
+        self.go(["deploy", "--be", "3.2.0", "--dry-run"], extra=ps)
+        self.assertIn("Version order unknown (.env: 3.2.0, running image: 3.3.0); a backup runs first.", self.out)
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=ps)
+        self.assertEqual(code, 0)
+        self.assertTrue(runner.find("pg_dump"))
+        self.assertIn("(.env: 3.2.0, running image: 3.3.0)", self.out)
+        rec = self.history_record(runner)
+        self.assertEqual((rec["rollback"], rec["previous_be"]), ("unknown", "3.2.0"))
+
+    def test_env_unset_uses_running_image(self):
+        ps = [("grep -E", R(0, "")),
+              ("docker inspect", R(0, f"cw ghcr.io/letsrevel/revel:3.3.0 {OLD_ID}\ncf ghcr.io/letsrevel/revel-frontend:2.40.0 {FE_OLD}\n")),
+              ("migrate --check", R(0)), ("pg_dump", dump_ok), ("pg_restore -l", R(0, "toc"))]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=ps)
+        self.assertEqual(code, 0)
+        rec = self.history_record(runner)
+        self.assertEqual((rec["rollback"], rec["previous_be"]), (True, None))
+        self.assertTrue(runner.find("pg_dump"))
+        self.assertEqual(rc.image_tag("ghcr.io/letsrevel/revel@sha256:abc"), None)
+        self.assertEqual(rc.image_tag("localhost:5000/revel"), None)
+
+    def test_env_and_image_agree_no_backup(self):
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=[("migrate --check", R(0))])
+        self.assertEqual(code, 0)
+        self.assertIs(self.history_record(runner)["rollback"], False)
+        self.assertFalse(runner.find("pg_dump"))
+
     def test_unknown_order(self):
         for prev, new in (("latest", "3.0.0"), (None, "3.0.0"), ("", "3.0.0"), ("main", "3.0.0"),
                           ("3.1.0", "3.1.0-rc1"), ("3.1.0-rc1", "3.1.0"), ("3.1.0-rc1", "3.1.0-rc2")):
@@ -581,7 +623,7 @@ class StatusTests(Base):
             self.assertNotIn("cat", cmd.split())
             self.assertNotIn("cat .env", cmd)
         greps = [c for c in runner.remote() if ".env" in c]
-        self.assertEqual(greps, ["grep -E '^(export )?REVEL_(FRONTEND_)?TAG *=' .env"])
+        self.assertEqual(greps, ["grep -E '^[[:space:]]*(export[[:space:]]+)?REVEL_(FRONTEND_)?TAG[[:space:]]*=' .env"])
         self.assertIn("REVEL_TAG=3.1.0", self.out)
         self.assertIn("Pending migrations (running tag): pending", self.out)
         self.assertIn("sha256:oldbe", self.out)
@@ -631,6 +673,11 @@ class HistoryTests(Base):
         self.assertIn("{ test -f deploy-history.jsonl || exit 3; tail -n 5 deploy-history.jsonl; }", runner.remote())
         self.assertIn("3.2.0", self.out)
         self.assertIn("result", self.out)
+
+    def test_n_must_be_positive(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.go(["history", "-n", "0"])
+        self.assertEqual(cm.exception.code, 2)
 
     def test_missing_file(self):
         code, _ = self.go(["history"], rules=[("tail", R(3))])
