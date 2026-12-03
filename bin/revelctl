@@ -505,6 +505,29 @@ def prune_images(ctx: Ctx, protected: set[str]) -> None:
                 print(f"Warning: could not remove image {iid}: {first}", file=sys.stderr)
 
 
+def backend_unchanged(ctx: Ctx, record: dict, before: dict, planned: tuple) -> bool:
+    """Read .env and the running web image again. On a change since the plan (or a failed read),
+    print why, write an aborted history line and return False."""
+    try:
+        now = collect_services(ctx)
+        same = (running_be(read_env_tags(ctx), now) == planned
+                and now.get("web", {}).get("image_id") == before.get("web", {}).get("image_id"))
+        result = None if same else "aborted: backend changed"
+    except CtlError as exc:
+        print(str(exc), file=sys.stderr)
+        result = "aborted: recheck failed"
+    if result is None:
+        return True
+    if result == "aborted: backend changed":
+        print("The running backend changed since the plan (another deploy?). "
+              "Nothing rolled out; run the deploy again.", file=sys.stderr)
+    else:
+        print("Cannot read the running backend again. Nothing rolled out.", file=sys.stderr)
+    record["result"] = result
+    write_history(ctx, record)
+    return False
+
+
 def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
     be = parse_tag(args.be)
     fe = parse_tag(args.fe) if args.fe else None
@@ -539,11 +562,8 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
     if rrun(ctx, f"{tag_env(be)} docker compose pull web").returncode != 0:
         raise CtlError("Pull of the backend image failed. No rollout done.")
     record["migrations"] = check_target_migrations(ctx, be)
-    before2 = collect_services(ctx)
-    if (running_be(read_env_tags(ctx), before2) != (previous, reason)
-            or before2.get("web", {}).get("image_id") != before.get("web", {}).get("image_id")):
-        raise CtlError("The running backend changed since the plan (another deploy?). "
-                       "Nothing rolled out; run the deploy again.")
+    if not backend_unchanged(ctx, record, before, (previous, reason)):
+        return 1
     if note := rollback_notice(rollback, previous, reason):
         print(note)
     if record["migrations"] != "none" or rollback is not False:
@@ -554,6 +574,8 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
             print(str(exc), file=sys.stderr)
             record["result"] = "aborted: backup failed"
             write_history(ctx, record)
+            return 1
+        if not backend_unchanged(ctx, record, before, (previous, reason)):
             return 1
 
     cmd = f"./deploy-rollout.sh deploy {shlex.quote(be)}" + (f" {shlex.quote(fe)}" if fe else "")
