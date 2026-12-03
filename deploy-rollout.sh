@@ -80,18 +80,27 @@ migrate() {
     echo -e "Future deploys will be zero-downtime using: ${YELLOW}$0 deploy${NC}"
 }
 
-# Zero-downtime deployment. Optional argument: a backend image tag (for example
-# 3.2.0, or latest). With a tag, the deploy pulls that tag and, after the pull
-# succeeds, writes REVEL_TAG=<tag> to .env. Without a tag, it uses REVEL_TAG from
-# .env (default latest), as before.
+# Zero-downtime deployment. Optional arguments: a backend image tag (for example
+# 3.2.0, or latest), then a frontend image tag (for example 2.41.0). With a tag,
+# the deploy pulls that tag and, after the pull succeeds, writes REVEL_TAG=<tag>
+# (and REVEL_FRONTEND_TAG=<fe_tag>) to .env. Without a tag, it uses the values
+# from .env (default latest), as before. A frontend tag needs a backend tag.
 deploy() {
-    local tag="${1:-}"
+    local tag="${1:-}" fe_tag="${2:-}"
     echo -e "${YELLOW}=== ZERO-DOWNTIME DEPLOY ===${NC}"
+    if [ -n "$fe_tag" ] && [ -z "$tag" ]; then
+        echo -e "${RED}A frontend tag needs a backend tag: $0 deploy <backend_tag> <frontend_tag>${NC}" >&2
+        return 1
+    fi
     if [ -n "$tag" ]; then
         use_backend_tag "$tag" || return 1
     fi
+    if [ -n "$fe_tag" ]; then
+        use_frontend_tag "$fe_tag" || return 1
+    fi
     check_images || return 1
     echo -e "${YELLOW}Backend image: ${IMAGE_BACKEND}${NC}"
+    [ -z "$fe_tag" ] || echo -e "${YELLOW}Frontend image: ${IMAGE_FRONTEND}${NC}"
     [ -n "$tag" ] || pin_notice
 
     # Snapshot image IDs, pull, snapshot again: only roll out a component whose
@@ -107,6 +116,10 @@ deploy() {
     if [ -n "$tag" ]; then
         save_backend_tag "$tag"
         echo -e "${GREEN}Saved REVEL_TAG=${tag} in .env${NC}"
+    fi
+    if [ -n "$fe_tag" ]; then
+        save_frontend_tag "$fe_tag"
+        echo -e "${GREEN}Saved REVEL_FRONTEND_TAG=${fe_tag} in .env${NC}"
     fi
 
     new_backend=$(image_id "$IMAGE_BACKEND")
@@ -274,7 +287,7 @@ roll() {
 
 # Show usage
 usage() {
-    echo "Usage: $0 {install|migrate|deploy [tag]|roll [service...]}"
+    echo "Usage: $0 {install|migrate|deploy [tag [frontend_tag]]|roll [service...]}"
     echo ""
     echo "Commands:"
     echo "  install  - Install docker-rollout plugin"
@@ -282,6 +295,7 @@ usage() {
     echo "  deploy   - Zero-downtime deployment (use for all future deploys)."
     echo "             Optional tag pins the backend image, e.g. '$0 deploy 3.2.0'."
     echo "             The tag is saved in .env as REVEL_TAG; '$0 deploy latest' follows latest again."
+    echo "             A second tag pins the frontend too (REVEL_FRONTEND_TAG), e.g. '$0 deploy 3.2.0 2.41.0'."
     echo "  roll     - Roll services onto the current .env, no pull, no migrate (secret rotation)"
     echo ""
     echo "First time setup:"
@@ -301,7 +315,7 @@ case "${1:-}" in
         migrate
         ;;
     deploy)
-        deploy "${2:-}"
+        deploy "${2:-}" "${3:-}"
         ;;
     roll)
         shift

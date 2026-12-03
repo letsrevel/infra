@@ -10,6 +10,7 @@ on:
       - "deploy-rollout.sh"
       - "notify-discord.sh"
       - "image-diff.sh"
+      - "tests/test-deploy-tags.sh"
       - "docker-compose.yml"
       - ".github/workflows/rotation.yml"
   push:
@@ -20,6 +21,7 @@ on:
       - "deploy-rollout.sh"
       - "notify-discord.sh"
       - "image-diff.sh"
+      - "tests/test-deploy-tags.sh"
       - "docker-compose.yml"
 
 permissions:
@@ -38,4 +40,6 @@ jobs:
       - name: Manifest drift check
         run: python3 rotation/rotate.py check
       - name: shellcheck deploy-rollout.sh
-        run: shellcheck -x deploy-rollout.sh
+        run: shellcheck -x deploy-rollout.sh tests/test-deploy-tags.sh
+      - name: Deploy tag arguments (stubbed docker)
+        run: bash tests/test-deploy-tags.sh
