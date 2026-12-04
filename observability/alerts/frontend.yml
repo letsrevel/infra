@@ -27,19 +27,37 @@ groups:
 
       # High 5xx share of SvelteKit-served responses
       - alert: FrontendHighErrorRate
-        # The absolute floor (>= 5 5xx in 5m) keeps a handful of errors on a
-        # quiet instance (a few req/min) from tripping the ratio and paging.
+        # Two branches, each with a floor of 25 5xx:
+        # - 5m: more than 5% 5xx. The floor keeps a short burst on a quiet instance
+        #   from paging (infra#59: one throttled crawler caused 13 x 503 in about
+        #   1 minute, 32% of a quiet window).
+        # - 30m: more than 50% 5xx. This catches a full outage at night, when
+        #   traffic is too low to reach 25 5xx in 5m (about 2 req/min of probes).
+        #   A single short burst cannot reach 25 in 30m.
+        #   It also needs a 5xx in the last 5m, so it resolves soon after recovery.
+        # The `window` label names the branch that matched. `or on()` keeps the
+        # 30m branch only when the 5m branch is empty, so the alert fires once.
         expr: |
-          (sum(rate(frontend_http_requests_total{status=~"5.."}[5m])) / sum(rate(frontend_http_requests_total[5m]))) * 100 > 5
-          and
-          sum(increase(frontend_http_requests_total{status=~"5.."}[5m])) >= 5
+          label_replace(
+            (sum(rate(frontend_http_requests_total{status=~"5.."}[5m])) / sum(rate(frontend_http_requests_total[5m]))) * 100 > 5
+            and
+            sum(increase(frontend_http_requests_total{status=~"5.."}[5m])) >= 25,
+            "window", "5m", "", "")
+          or on()
+          label_replace(
+            (sum(rate(frontend_http_requests_total{status=~"5.."}[30m])) / sum(rate(frontend_http_requests_total[30m]))) * 100 > 50
+            and
+            sum(increase(frontend_http_requests_total{status=~"5.."}[30m])) >= 25
+            and
+            sum(increase(frontend_http_requests_total{status=~"5.."}[5m])) > 0,
+            "window", "30m", "", "")
         for: 5m
         labels:
           severity: critical
           service: frontend
         annotations:
           summary: "High frontend HTTP 5xx error rate"
-          description: "Frontend 5xx error rate is {{ $value | printf \"%.1f\" }}% over the last 5 minutes."
+          description: "Frontend 5xx error rate is {{ $value | printf \"%.1f\" }}% over the last {{ $labels.window }}."
 
       # Unhandled SSR errors caught by the handleError hook
       - alert: FrontendSSRErrors

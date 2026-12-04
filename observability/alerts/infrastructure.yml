@@ -85,26 +85,6 @@ groups:
           summary: "High database connection usage"
           description: "Database connections are above 80% of max_connections."
 
-      # Slow Queries
-      - alert: SlowQueries
-        expr: rate(pg_stat_statements_mean_exec_time[5m]) > 1000
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Slow database queries detected"
-          description: "Average query execution time is above 1 second."
-
-      # Database Replication Lag (if using replication)
-      - alert: PostgresReplicationLag
-        expr: pg_replication_lag > 30
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "PostgreSQL replication lag is high"
-          description: "Replication lag is {{ $value }} seconds."
-
       # ========================================================================
       # Redis Alerts
       # ========================================================================
