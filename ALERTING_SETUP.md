@@ -160,10 +160,8 @@ The Pushover warning and info messages show only the summary, so each Loki rule 
 - **RefundFailedAfterCreated** - A refund that Revel recorded failed later at Stripe
 - **AccountDeletionFailed** - An account deletion failed
 
-#### Warning
-- **AccountErasureNotQueued** - An admin or ban account deletion was not queued. No automatic retry: queue it again by hand
-
 #### Info
+- **AccountErasureNotQueued** - An admin or ban account deletion was not queued. No automatic retry: queue it again by hand. It is info, so it does not page at night
 - **AccountDeletionNotQueued** - A self-service account deletion was not queued. The stale-deletion sweep queues it again within about 24 hours
 
 ---

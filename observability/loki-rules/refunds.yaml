@@ -82,7 +82,7 @@ groups:
             )
           ) > 0
         labels:
-          severity: warning
+          severity: info
         annotations:
           summary: "Admin or ban account deletion not queued: NO automatic retry, queue it again by hand"
           description: "An account deletion from an admin or a ban could not be queued. The account stays inactive and still holds its personal data. There is NO automatic retry: no sweep queues this deletion again. An operator must queue the deletion again by hand. Find the user id in the logs. See docs/engineering-notes.md (Account erasure) in revel-backend."
