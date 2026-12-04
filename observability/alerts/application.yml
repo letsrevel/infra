@@ -195,17 +195,3 @@ groups:
         annotations:
           summary: "High user registration rate"
           description: "Detecting {{ $value }} registrations per second. Verify if legitimate."
-
-      # ========================================================================
-      # Integration Alerts
-      # ========================================================================
-
-      # Telegram Bot Issues
-      - alert: TelegramBotDown
-        expr: up{container_label_com_docker_compose_service="telegram"} == 0
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Telegram bot service is down"
-          description: "Telegram bot has been down for more than 5 minutes."

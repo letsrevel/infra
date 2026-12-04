@@ -19,6 +19,23 @@ groups:
           summary: "Automatic refund failed"
           description: "An automatic refund failed or could not start. A buyer paid and did not get the money back. In Grafana Explore, read the line metadata. If the refund was not created (no refund_id), refund by hand in Stripe with the ids. If a created refund failed later (refund_id, status and failure_reason present), do not refund again in Stripe: read failure_reason and pay the buyer back another way when the card or bank account cannot receive it. Runbook: revel-backend docs/guides/observability.md."
 
+      # revel-backend#1507: a refund that Revel recorded (created or succeeded) failed later at
+      # Stripe. Separate from RefundFailed (automatic refunds) because the operator action differs.
+      - alert: RefundFailedAfterCreated
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^(ticket_refund_failed|membership_refund_failed)$"
+              [10m]
+            )
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Recorded refund failed at Stripe"
+          description: "A refund that Revel recorded failed later at Stripe. The buyer did not get that refund. Organizers with manage_tickets and the owner were notified. Another refund of the same payment can have succeeded: check the payment status and its other refunds before you act. Do not refund again in Stripe before you read failure_reason in the line metadata (Grafana Explore). If previous_status is succeeded and credit_note_issued is true, correct the credit note by hand: Revel does not reverse it. Runbook: revel-backend docs/guides/observability.md."
+
   - name: revel-accounts
     rules:
       - alert: AccountDeletionFailed
@@ -34,4 +51,39 @@ groups:
           severity: critical
         annotations:
           summary: "Account deletion failed"
-          description: "A confirmed account deletion failed for good. The account was reactivated and still holds its personal data. Check the error by user id in the logs and run the deletion again. See docs/engineering-notes.md (Account erasure) in revel-backend."
+          description: "A queued account deletion failed for good. A self-service deletion makes the account active again. An admin, ban or sweep deletion leaves the account inactive. In both cases the account still holds its personal data. Check the error by user id in the logs and run the deletion again. See docs/engineering-notes.md (Account erasure) in revel-backend."
+
+      # The deletion task could not be queued (for example, the broker was down). Two events,
+      # two alerts, because the operator action is different. No money moves and the erasure
+      # deadline is a month, so neither is critical. The Pushover warning and info templates show
+      # only the summary, so the summary carries the action.
+      - alert: AccountDeletionNotQueued
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^account_deletion_dispatch_failed$"
+              [10m]
+            )
+          ) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: "Account deletion not queued: the sweep retries it within 24h, no action now"
+          description: "A user confirmed the deletion of their account, but the deletion task could not be queued. The account stays inactive with its deletion mark. The stale-deletion sweep queues it again automatically within about 24 hours. Do nothing now. If the account still exists after 24 hours, check the sweep and the error by user id in the logs. See docs/engineering-notes.md (Account erasure) in revel-backend."
+
+      - alert: AccountErasureNotQueued
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^account_erasure_dispatch_failed$"
+              [10m]
+            )
+          ) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: "Admin or ban account deletion not queued: NO automatic retry, queue it again by hand"
+          description: "An account deletion from an admin or a ban could not be queued. The account stays inactive and still holds its personal data. There is NO automatic retry: no sweep queues this deletion again. An operator must queue the deletion again by hand. Find the user id in the logs. See docs/engineering-notes.md (Account erasure) in revel-backend."
+

@@ -92,6 +92,7 @@ This reduces notification spam by bundling related alerts.
 - **ServiceDown** - Any monitored service is unreachable
 - **PostgresDown** - Database is down
 - **DiskSpaceCritical** - Less than 5% disk space remaining
+- **RedisDown** - Redis cache is down
 - **RedisKeysEvicted** - Redis evicted keys (working set exceeds maxmemory)
 - **RedisRejectingWrites** - Redis returning OOM errors; Celery publishes and cache writes failing
 
@@ -100,8 +101,6 @@ This reduces notification spam by bundling related alerts.
 - **HighMemoryUsage** - Memory above 90% for 5 minutes
 - **DiskSpaceLow** - Less than 10% disk space remaining
 - **HighDatabaseConnections** - Above 80% of max_connections
-- **SlowQueries** - Database queries averaging >1 second
-- **RedisDown** - Redis cache is down
 - **RedisMemoryHigh** - Redis memory above 90%
 - **RedisConnectionsHigh** - More than 100 Redis connections
 - **LokiDown** - Log aggregation service down
@@ -111,33 +110,59 @@ This reduces notification spam by bundling related alerts.
 - **WebhooksWorkerStalled** - The `webhooks` queue was never empty and did not shrink for 10 minutes (the `celery_webhooks` worker is down or hung)
 
 > The two webhook alerts read `redis_key_size{key="webhooks"}`. `redis-exporter` exports it
-> through `REDIS_EXPORTER_CHECK_SINGLE_KEYS`. Celery workers are not scraped, so a worker that
-> is down is detected by the queue that does not drain. An idle dead worker with an empty queue
-> does not alert. Rule tests: `observability/alerts-tests/` (`promtool test rules`).
+> through `REDIS_EXPORTER_CHECK_SINGLE_KEYS`. Celery workers export no metrics and are not
+> scraped, so there are no other Celery alerts. A worker that is down shows as a queue that
+> does not drain. An idle dead worker with an empty queue does not alert. Rule tests: `observability/alerts-tests/` (`promtool test rules`).
 
 ### Application Alerts (`alerts/application.yml`)
 
 #### Critical
 - **ApplicationDown** - Health check endpoint failing
 - **HighHTTPErrorRate** - 5xx errors above 5%
-- **CeleryWorkerDown** - Background task worker down
+- **StripeSessionTotalMismatch** - A Stripe checkout session total did not match the expected total
+- **StripeSessionPaidWithoutPayments** - A Stripe session was paid but has no Payment records
 
 #### Warning
 - **HighHTTP4xxRate** - 4xx errors above 20% on routed views (unrouted scanner 404s and the TLS ask check excluded)
 - **SlowHTTPRequests** - 95th percentile latency above 2s
 - **SlowMetricsScrape** - `/metrics` on web takes over 2s (dead-worker metric files piling up in the multiproc tmpfs)
-- **HighCeleryQueueLength** - More than 100 pending tasks
-- **HighCeleryTaskFailureRate** - Task failure rate above 10%
-- **SlowCeleryTasks** - Average task runtime above 60s
 - **ClamAVDown** - Antivirus scanning disabled
 - **HighAuthenticationFailureRate** - Possible brute force attack
 - **ElevatedRateLimiting** - Sustained HTTP 429s (throttling); see `docs/runbooks/rate-limit-429s.md` in revel-backend
-- **TelegramBotDown** - Telegram bot service down
+
+> No alert detects a stopped Telegram bot. The `telegram` container exports no metrics and
+> is not scraped, so the old `TelegramBotDown` rule could never fire and was removed (infra#77).
 
 #### Info
 - **LowActiveUsers** - Fewer than 20 real requests (scrapes and healthchecks excluded) in the past hour, for 2h
 - **HighUserRegistrationRate** - Unusual signup activity
 - **HighRequestRate** - Traffic above 1000 req/s
+
+### Frontend Alerts (`alerts/frontend.yml`)
+
+#### Critical
+- **FrontendHighErrorRate** - 5xx share above 5% and at least 25 5xx responses in 5 minutes, or 5xx share above 50%, at least 25 5xx responses in 30 minutes and a 5xx in the last 5 minutes (a full outage on a quiet instance). Both branches give one alert, so a switch between them does not restart `for`
+- **NoSuccessfulLogins** - No successful login in 12 hours, although the API has live traffic
+- **CanaryLoginFailed** - The synthetic login canary has not succeeded for more than 30 minutes
+
+#### Warning
+- **FrontendDown** - The frontend metrics endpoint is down
+- **FrontendSSRErrors** - Unhandled SSR errors are elevated
+
+### Loki Alerts (`loki-rules/refunds.yaml`)
+
+The Loki ruler evaluates these rules (tenant `fake`, mounted read-only at `/loki/rules-local/fake`).
+Each rule matches a backend structlog event name as the log line.
+The Pushover warning and info messages show only the summary, so each Loki rule summary states the action.
+
+#### Critical
+- **RefundFailed** - An automatic refund failed or could not start
+- **RefundFailedAfterCreated** - A refund that Revel recorded failed later at Stripe
+- **AccountDeletionFailed** - An account deletion failed
+
+#### Info
+- **AccountErasureNotQueued** - An admin or ban account deletion was not queued. No automatic retry: queue it again by hand. It is info, so it does not page at night
+- **AccountDeletionNotQueued** - A self-service account deletion was not queued. The stale-deletion sweep queues it again within about 24 hours
 
 ---
 
@@ -267,12 +292,26 @@ Check Alertmanager config is valid:
 docker-compose exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml
 ```
 
-### Send Test Alert
+### Test the rules
+
+Run this command from the repo root. The shell in the container expands the globs.
 
 ```bash
-# Send test alert to Alertmanager
-docker-compose exec prometheus promtool test rules /etc/prometheus/alerts/*.yml
+docker run --rm -v "$PWD/observability:/o" --entrypoint sh prom/prometheus:v2.53.0 \
+  -c 'promtool check rules /o/alerts/*.yml && promtool test rules /o/alerts-tests/*.test.yml'
 ```
+
+### Check that every rule metric exists
+
+Do this check after you add or change a rule (infra#77).
+
+1. For each metric name in `observability/alerts/*.yml`, run `count({__name__="<metric>"})`.
+2. Use Grafana Explore, or `http://localhost:9090` on the server.
+3. Set a long time range.
+4. A name with no series does not always mean a broken rule. Do these checks first:
+   1. Check `up{job="<exporter>"}`. A down exporter is not a rule fault.
+   2. Check if the metric is lazy. Some counters and labelled series appear only after the first event (for example `frontend_ssr_errors_total` or `redis_errors_total{err="OOM"}`). A lazy metric with no events has no series.
+5. Change or remove the rule only when the exporter is up, the metric is not lazy, and the name is still absent. Compare the name with the `/metrics` output of the exporter.
 
 ### Verify Pushover Integration
 

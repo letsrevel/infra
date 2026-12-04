@@ -1,0 +1,626 @@
+# Run: docker run --rm -v "$PWD/observability:/o" --entrypoint promtool prom/prometheus:v2.53.0 \
+#   test rules /o/alerts-tests/frontend.test.yml
+# Lives outside observability/alerts/ so Prometheus (rule_files: alerts/*.yml) never loads it.
+rule_files:
+  - ../alerts/frontend.yml
+
+evaluation_interval: 30s
+
+tests:
+  # infra#59: a quiet instance (2 req/min of 200s) gets one burst of 13 x 503 in about
+  # 1 minute. The 5xx share is above 5% for minutes, but 13 is below the floor of 25.
+  # Checked every 30s from 5m to 59m: with the old floor (>= 5) it pages at 11m (shown on main).
+  - interval: 30s
+    input_series:
+      - series: 'frontend_http_requests_total{status="200"}'
+        values: '0+1x120'
+      - series: 'frontend_http_requests_total{status="503"}'
+        values: '0x10 0+6x2 13x108'
+    alert_rule_test:
+      - eval_time: 300s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 330s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 360s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 390s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 420s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 450s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 480s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 510s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 540s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 570s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 600s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 630s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 660s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 690s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 720s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 750s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 780s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 810s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 840s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 870s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 900s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 930s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 960s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 990s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1020s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1050s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1080s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1110s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1140s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1170s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1200s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1230s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1260s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1290s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1320s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1350s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1380s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1410s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1440s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1470s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1500s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1530s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1560s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1590s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1620s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1650s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1680s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1710s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1740s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1770s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1800s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1830s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1860s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1890s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1920s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1950s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 1980s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2010s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2040s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2070s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2100s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2130s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2160s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2190s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2220s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2250s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2280s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2310s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2340s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2370s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2400s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2430s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2460s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2490s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2520s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2550s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2580s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2610s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2640s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2670s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2700s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2730s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2760s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2790s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2820s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2850s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2880s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2910s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2940s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 2970s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3000s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3030s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3060s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3090s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3120s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3150s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3180s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3210s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3240s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3270s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3300s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3330s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3360s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3390s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3420s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3450s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3480s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3510s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3540s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 3570s
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+
+  # Real breakage: 5xx at 12/min (60 per 5m) on top of 2 req/min. Share and volume are both
+  # above the thresholds, so the alert fires after `for: 5m`.
+  - interval: 30s
+    input_series:
+      - series: 'frontend_http_requests_total{status="200"}'
+        values: '0+1x60'
+      - series: 'frontend_http_requests_total{status="500"}'
+        values: '0x5 0+6x55'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: FrontendHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: frontend
+            exp_annotations:
+              summary: "High frontend HTTP 5xx error rate"
+              description: "Frontend 5xx error rate is 85.7% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+
+  # Full outage at night: only probes (2 req/min), all 5xx. 10 x 5xx per 5m never reaches
+  # the 5m floor, so the 30m branch must page. 25 errors take 12.5 minutes, plus `for: 5m`.
+  - interval: 30s
+    input_series:
+      - series: 'frontend_http_requests_total{status="500"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: FrontendHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: frontend
+            exp_annotations:
+              summary: "High frontend HTTP 5xx error rate"
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+
+  # A steady trickle of 5xx on a quiet instance: 1 x 503 per minute next to 2 req/min of 200s.
+  # 30 x 5xx in 30m (above the floor), a share of 33%, and a 5xx in every 5m window. The 5m
+  # branch stays below its floor (5 per 5m), and the 30m share stays below 50%: no alert.
+  - interval: 30s
+    input_series:
+      - series: 'frontend_http_requests_total{status="200"}'
+        values: '0+1x120'
+      - series: 'frontend_http_requests_total{status="503"}'
+        values: '0+0.5x120'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 27m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 28m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 33m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 34m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 37m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 38m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 39m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 41m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 42m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 43m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 44m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 46m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 47m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 48m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 49m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 51m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 52m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 53m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 54m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 56m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 57m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 58m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 59m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+
+  # A full outage at night for 60 minutes, then recovery (only 200s). The 30m share stays
+  # above 50% for a while, but without a 5xx in the last 5m the alert must resolve.
+  - interval: 30s
+    input_series:
+      - series: 'frontend_http_requests_total{status="500"}'
+        values: '0+1x120 120x40'
+      - series: 'frontend_http_requests_total{status="200"}'
+        values: '0x120 0+1x40'
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: FrontendHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: frontend
+            exp_annotations:
+              summary: "High frontend HTTP 5xx error rate"
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+      - eval_time: 68m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+
+  # infra#113 review: a full outage near the 5m floor. All requests fail, at 10/min for 3
+  # minutes, then 1/min for 3 minutes, repeated. The 5m branch matches only part of each
+  # cycle, and the 30m branch matches the rest. The alert must keep one identity and fire.
+  # With a label that names the branch, `for` restarted at each switch and it never fired.
+  - interval: 30s
+    input_series:
+      - series: 'frontend_http_requests_total{status="500"}'
+        values: '0 5 10 15 20 25 30 30.5 31 31.5 32 32.5 33 38 43 48 53 58 63 63.5 64 64.5 65 65.5 66 71 76 81 86 91 96 96.5 97 97.5 98 98.5 99 104 109 114 119 124 129 129.5 130 130.5 131 131.5 132 137 142 147 152 157 162 162.5 163 163.5 164 164.5 165 170 175 180 185 190 195 195.5 196 196.5 197 197.5 198 203 208 213 218 223 228 228.5 229 229.5 230 230.5 231 236 241 246 251 256 261 261.5 262 262.5 263 263.5 264 269 274 279 284 289 294 294.5 295 295.5 296 296.5 297 302 307 312 317 322 327 327.5 328 328.5 329 329.5 330 335 340 345 350 355 360 360.5 361 361.5 362 362.5 363 368 373 378 383 388 393 393.5 394 394.5 395 395.5 396 401 406 411 416 421 426 426.5 427 427.5 428 428.5 429 434 439 444 449 454 459 459.5 460 460.5 461 461.5 462 467 472 477 482 487 492 492.5 493 493.5 494 494.5 495 500 505 510 515 520 525 525.5 526 526.5 527 527.5 528 533 538 543 548 553 558 558.5 559 559.5 560 560.5 561 566 571 576 581 586 591 591.5 592 592.5 593 593.5 594 599 604 609 614 619 624 624.5 625 625.5 626 626.5 627 632 637 642 647 652 657 657.5 658 658.5 659 659.5 660'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: FrontendHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: frontend
+            exp_annotations:
+              summary: "High frontend HTTP 5xx error rate"
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+      - eval_time: 60m
+        alertname: FrontendHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: frontend
+            exp_annotations:
+              summary: "High frontend HTTP 5xx error rate"
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+      - eval_time: 110m
+        alertname: FrontendHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: frontend
+            exp_annotations:
+              summary: "High frontend HTTP 5xx error rate"
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."

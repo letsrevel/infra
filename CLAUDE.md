@@ -94,7 +94,11 @@ The `.env` file controls all configuration. Critical variables:
 
 Alerts are defined in `observability/alerts/`:
 - `infrastructure.yml` - System resources, database, Redis, observability services
-- `application.yml` - HTTP errors, Celery, ClamAV, auth failures
+- `application.yml` - HTTP errors, ClamAV, auth failures, Stripe checkout checks
+- `frontend.yml` - SvelteKit errors, login canary
+
+Log-based alerts (refunds, account deletion) are Loki ruler rules in `observability/loki-rules/`.
+Rule tests for Prometheus rules are in `observability/alerts-tests/`.
 
 **Alert Workflow:**
 1. Prometheus evaluates rules every 15s

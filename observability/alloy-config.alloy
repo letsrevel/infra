@@ -114,6 +114,11 @@ loki.process "parse_json" {
       failure_reason    = "failure_reason",
       task_name         = "task_name",
       notification_type = "notification_type",
+      // Refund failed after Revel recorded it (#84, revel-backend#1507): a Stripe status enum,
+      // a boolean and a Revel id. No personal data.
+      previous_status    = "previous_status",
+      credit_note_issued = "credit_note_issued",
+      subscription_id    = "subscription_id",
       // Free text (issue #60). Ship it only after the email redaction below.
       error     = "error",
       exception = "exception",
@@ -170,6 +175,9 @@ loki.process "parse_json" {
       failure_reason    = "",
       task_name         = "",
       notification_type = "",
+      previous_status    = "",
+      credit_note_issued = "",
+      subscription_id    = "",
       error             = "",
       exception         = "",
     }
