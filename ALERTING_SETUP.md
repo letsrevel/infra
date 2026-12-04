@@ -141,7 +141,7 @@ This reduces notification spam by bundling related alerts.
 ### Frontend Alerts (`alerts/frontend.yml`)
 
 #### Critical
-- **FrontendHighErrorRate** - 5xx share above 5% and at least 25 5xx responses in 5 minutes, or 5xx share above 50%, at least 25 5xx responses in 30 minutes and a 5xx in the last 5 minutes (a full outage on a quiet instance). The `window` label names the branch
+- **FrontendHighErrorRate** - 5xx share above 5% and at least 25 5xx responses in 5 minutes, or 5xx share above 50%, at least 25 5xx responses in 30 minutes and a 5xx in the last 5 minutes (a full outage on a quiet instance). Both branches give one alert, so a switch between them does not restart `for`
 - **NoSuccessfulLogins** - No successful login in 12 hours, although the API has live traffic
 - **CanaryLoginFailed** - The synthetic login canary has not succeeded for more than 30 minutes
 
@@ -308,7 +308,10 @@ Do this check after you add or change a rule (infra#77).
 1. For each metric name in `observability/alerts/*.yml`, run `count({__name__="<metric>"})`.
 2. Use Grafana Explore, or `http://localhost:9090` on the server.
 3. Set a long time range.
-4. A name with no series means the rule can never fire. Fix the rule.
+4. A name with no series does not always mean a broken rule. Do these checks first:
+   1. Check `up{job="<exporter>"}`. A down exporter is not a rule fault.
+   2. Check if the metric is lazy. Some counters and labelled series appear only after the first event (for example `frontend_ssr_errors_total` or `redis_errors_total{err="OOM"}`). A lazy metric with no events has no series.
+5. Change or remove the rule only when the exporter is up, the metric is not lazy, and the name is still absent. Compare the name with the `/metrics` output of the exporter.
 
 ### Verify Pushover Integration
 

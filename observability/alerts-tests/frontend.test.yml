@@ -366,10 +366,9 @@ tests:
           - exp_labels:
               severity: critical
               service: frontend
-              window: 5m
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
-              description: "Frontend 5xx error rate is 85.7% over the last 5m."
+              description: "Frontend 5xx error rate is 85.7% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
 
   # Full outage at night: only probes (2 req/min), all 5xx. 10 x 5xx per 5m never reaches
   # the 5m floor, so the 30m branch must page. 25 errors take 12.5 minutes, plus `for: 5m`.
@@ -387,10 +386,9 @@ tests:
           - exp_labels:
               severity: critical
               service: frontend
-              window: 30m
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
-              description: "Frontend 5xx error rate is 100.0% over the last 30m."
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
 
   # A steady trickle of 5xx on a quiet instance: 1 x 503 per minute next to 2 req/min of 200s.
   # 30 x 5xx in 30m (above the floor), a share of 33%, and a 5xx in every 5m window. The 5m
@@ -583,10 +581,46 @@ tests:
           - exp_labels:
               severity: critical
               service: frontend
-              window: 30m
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
-              description: "Frontend 5xx error rate is 100.0% over the last 30m."
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
       - eval_time: 68m
         alertname: FrontendHighErrorRate
         exp_alerts: []
+
+  # infra#113 review: a full outage near the 5m floor. All requests fail, at 10/min for 3
+  # minutes, then 1/min for 3 minutes, repeated. The 5m branch matches only part of each
+  # cycle, and the 30m branch matches the rest. The alert must keep one identity and fire.
+  # With a label that names the branch, `for` restarted at each switch and it never fired.
+  - interval: 30s
+    input_series:
+      - series: 'frontend_http_requests_total{status="500"}'
+        values: '0 5 10 15 20 25 30 30.5 31 31.5 32 32.5 33 38 43 48 53 58 63 63.5 64 64.5 65 65.5 66 71 76 81 86 91 96 96.5 97 97.5 98 98.5 99 104 109 114 119 124 129 129.5 130 130.5 131 131.5 132 137 142 147 152 157 162 162.5 163 163.5 164 164.5 165 170 175 180 185 190 195 195.5 196 196.5 197 197.5 198 203 208 213 218 223 228 228.5 229 229.5 230 230.5 231 236 241 246 251 256 261 261.5 262 262.5 263 263.5 264 269 274 279 284 289 294 294.5 295 295.5 296 296.5 297 302 307 312 317 322 327 327.5 328 328.5 329 329.5 330 335 340 345 350 355 360 360.5 361 361.5 362 362.5 363 368 373 378 383 388 393 393.5 394 394.5 395 395.5 396 401 406 411 416 421 426 426.5 427 427.5 428 428.5 429 434 439 444 449 454 459 459.5 460 460.5 461 461.5 462 467 472 477 482 487 492 492.5 493 493.5 494 494.5 495 500 505 510 515 520 525 525.5 526 526.5 527 527.5 528 533 538 543 548 553 558 558.5 559 559.5 560 560.5 561 566 571 576 581 586 591 591.5 592 592.5 593 593.5 594 599 604 609 614 619 624 624.5 625 625.5 626 626.5 627 632 637 642 647 652 657 657.5 658 658.5 659 659.5 660'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: FrontendHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: frontend
+            exp_annotations:
+              summary: "High frontend HTTP 5xx error rate"
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+      - eval_time: 60m
+        alertname: FrontendHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: frontend
+            exp_annotations:
+              summary: "High frontend HTTP 5xx error rate"
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+      - eval_time: 110m
+        alertname: FrontendHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: frontend
+            exp_annotations:
+              summary: "High frontend HTTP 5xx error rate"
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
