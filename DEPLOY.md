@@ -14,7 +14,14 @@ It replaces the old `deploy.sh` and `deploy-demo.sh` in the `revel-backend` chec
 1. Install [uv](https://docs.astral.sh/uv/). The script has no other dependencies.
 2. Link the script into your path: `ln -s "$PWD/bin/revelctl" ~/bin/revelctl`.
 3. Make sure that `ssh revel` (and `ssh personal` for the demo) works without a password prompt.
-4. Optional: install `pg_restore` locally (macOS: `brew install libpq`, then add `$(brew --prefix libpq)/bin` to your `PATH`: the formula is keg-only). See "Backups".
+4. Recommended: turn on SSH connection multiplexing for the host alias. `revelctl` runs many short `ssh` calls in a burst, and the host can refuse them once its connection rate limit is reached. Add this to `~/.ssh/config`, in the `Host revel` block (and in the `Host personal` block for the demo):
+   ```
+   ControlMaster auto
+   ControlPath ~/.ssh/cm-%r@%h:%p
+   ControlPersist 10m
+   ```
+   All calls then share one connection.
+5. Optional: install `pg_restore` locally (macOS: `brew install libpq`, then add `$(brew --prefix libpq)/bin` to your `PATH`: the formula is keg-only). See "Backups".
 
 ## Commands
 
@@ -57,6 +64,7 @@ The exit code is the exit code of the rollout (130 after Ctrl-C).
 ### Frontend pin
 
 `--fe 2.41.0` pins the frontend: `deploy-rollout.sh` pulls `revel-frontend:2.41.0` and, after the pull, writes `REVEL_FRONTEND_TAG=2.41.0` to `.env`.
+`--fe` takes the plain version (`2.44.1`), not `v2.44.1`. Frontend releases before fe#1364 have only `vX.Y.Z` image tags, until the retag backfill adds the plain tags. Do not pin one of those releases before the backfill is done.
 Without `--fe`, the frontend keeps the `REVEL_FRONTEND_TAG` that `.env` has now. When `.env` does not set it (or sets `latest`), the frontend follows `latest`: the rollout ships a newer frontend image if one was published, and the plan says so.
 
 The host needs the `deploy-rollout.sh` of this repository from infra#102 or later. With an older copy, `revelctl deploy --fe` stops before it changes anything and asks you to update the infra checkout on the host first.
