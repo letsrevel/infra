@@ -64,7 +64,7 @@ The exit code is the exit code of the rollout (130 after Ctrl-C).
 ### Frontend pin
 
 `--fe 2.41.0` pins the frontend: `deploy-rollout.sh` pulls `revel-frontend:2.41.0` and, after the pull, writes `REVEL_FRONTEND_TAG=2.41.0` to `.env`.
-`--fe` takes the plain version (`2.44.1`), not `v2.44.1`. Frontend releases before fe#1364 have only `vX.Y.Z` image tags, until the retag backfill adds the plain tags. Do not pin one of those releases before the backfill is done.
+`--fe` takes the plain version (`2.44.1`), not `v2.44.1`. Frontend releases before letsrevel/revel-frontend#1364 have only `vX.Y.Z` image tags, until the retag backfill adds the plain tags. Do not pin one of those releases before the backfill is done.
 Without `--fe`, the frontend keeps the `REVEL_FRONTEND_TAG` that `.env` has now. When `.env` does not set it (or sets `latest`), the frontend follows `latest`: the rollout ships a newer frontend image if one was published, and the plan says so.
 
 The host needs the `deploy-rollout.sh` of this repository from infra#102 or later. With an older copy, `revelctl deploy --fe` stops before it changes anything and asks you to update the infra checkout on the host first.
