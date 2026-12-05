@@ -31,10 +31,10 @@ from typing import Any, Callable, Optional
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import revelctl_lib as rb  # noqa: E402  (pure helpers; needs the line above)
 from revelctl_lib import (  # noqa: E402
-    TAG_RE, image_tag, is_rollback, parse_ps, rollback_notice, running_be, tag_version as _version)
+    TAG_RE, CtlError, image_tag, is_rollback, parse_ps, rollback_notice, running_be, tag_version as _version)
+from revelctl_registry import BE_REPO, FE_REPO, Registry, check_registry  # noqa: E402
 
 SERVICES = ["web", "celery_default", "celery_webhooks", "beat", "telegram", "frontend"]
-BE_REPO, FE_REPO = "revel", "revel-frontend"
 IMAGE_PREFIX = "ghcr.io/letsrevel/"
 KEEP_IMAGES = 3
 HISTORY_FILE = "deploy-history.jsonl"
@@ -53,14 +53,6 @@ SKIP_PD_PROBE = "grep -qF 'REVEL_SKIP_POST_DEPLOY' deploy-rollout.sh"
 SHOW_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.py showmigrations --plan"
 DB_MIGRATIONS_CMD = ("docker exec revel_postgres sh -c 'psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -Atc "
                      "\"SELECT app || chr(46) || name FROM django_migrations\"'")
-
-
-class CtlError(Exception):
-    """A user-facing failure. `code` is the process exit code."""
-
-    def __init__(self, msg: str, code: int = 1):
-        super().__init__(msg)
-        self.code = code
 
 
 @dataclass(frozen=True)
@@ -104,32 +96,6 @@ class Runner:
         if check and res.returncode != 0:
             raise CtlError(f"command failed (exit {res.returncode}): {argv[0]}")
         return res
-
-
-class Registry:
-    """Anonymous GHCR manifest lookup. Returns the digest or None when the tag is missing."""
-
-    ACCEPT = ", ".join([
-        "application/vnd.oci.image.index.v1+json",
-        "application/vnd.docker.distribution.manifest.list.v2+json",
-        "application/vnd.docker.distribution.manifest.v2+json",
-        "application/vnd.oci.image.manifest.v1+json",
-    ])
-
-    def digest(self, repo: str, tag: str) -> Optional[str]:
-        token_url = f"https://ghcr.io/token?scope=repository:letsrevel/{repo}:pull"
-        with urllib.request.urlopen(token_url, timeout=15) as resp:
-            token = json.load(resp)["token"]
-        req = urllib.request.Request(
-            f"https://ghcr.io/v2/letsrevel/{repo}/manifests/{tag}", method="HEAD",
-            headers={"Authorization": f"Bearer {token}", "Accept": self.ACCEPT})
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                return resp.headers.get("Docker-Content-Digest")
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return None
-            raise
 
 
 def fetch_url_text(url: str) -> str:
@@ -385,25 +351,9 @@ def cmd_backup(ctx: Ctx, args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- deploy
 
-def check_registry(ctx: Ctx, be: str, fe: Optional[str]) -> dict[str, Optional[str]]:
-    digests: dict[str, Optional[str]] = {}
-    for key, repo, tag in (("be", BE_REPO, be), ("fe", FE_REPO, fe)):
-        if tag is None:
-            digests[key] = None
-            continue
-        try:
-            digest = ctx.registry.digest(repo, tag)
-        except (urllib.error.URLError, OSError, KeyError, ValueError) as exc:
-            raise CtlError(f"Cannot check ghcr.io/letsrevel/{repo}:{tag}: {exc}", 2)
-        if digest is None:
-            raise CtlError(f"Tag not found: ghcr.io/letsrevel/{repo}:{tag}", 2)
-        digests[key] = digest
-    return digests
-
-
 def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, keep: int,
                rollback: bool | str = False, reason: Optional[str] = None, previous: Optional[str] = None,
-               kind: str = "deploy") -> None:
+               kind: str = "deploy", compat: tuple = ("skipped", "not checked")) -> None:
     t = ctx.target
     print(f"Target:   {t.name} ({t.host}:{t.path})")
     print(f"Backend:  {tags.get('REVEL_TAG', '?')} -> {be} ({digests['be']})")
@@ -414,6 +364,7 @@ def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, 
         print("Frontend: follows latest: the rollout ships a newer image if one was published")
     else:
         print(f"Frontend: stays on {cur_fe} (not changed)")
+    print(f"Compat:   {compat_line(*compat)}")
     if rollback is True and kind == "deploy":
         print("Rollback: target is older than the running backend; a backup runs first. "
               "'revelctl rollback' also checks restore-only releases and skips the post-deploy tasks.")
@@ -494,10 +445,14 @@ def backend_unchanged(ctx: Ctx, record: dict, before: dict, planned: tuple) -> b
     """Read .env and the running web image again. On a change since the plan (or a failed read),
     print why, write an aborted history line and return False."""
     try:
-        now = collect_services(ctx)
-        same = (running_be(read_env_tags(ctx), now) == planned
+        now, env = collect_services(ctx), read_env_tags(ctx)
+        same = (running_be(env, now) == planned
                 and now.get("web", {}).get("image_id") == before.get("web", {}).get("image_id"))
-        result = None if same else "aborted: backend changed"
+        # A checked pair without --fe: the rollout takes the frontend pin of .env, so it must not have moved.
+        pin_moved = (record.get("compat") in ("ok", "forced") and not record["fe"]
+                     and env.get("REVEL_FRONTEND_TAG") != record["previous_fe"])
+        result = ("aborted: backend changed" if not same
+                  else "aborted: frontend pin changed" if pin_moved else None)
     except CtlError as exc:
         print(str(exc), file=sys.stderr)
         result = "aborted: recheck failed"
@@ -506,6 +461,9 @@ def backend_unchanged(ctx: Ctx, record: dict, before: dict, planned: tuple) -> b
     if result == "aborted: backend changed":
         print("The running backend changed since the plan (another deploy?). "
               "Nothing rolled out; run the deploy again.", file=sys.stderr)
+    elif result == "aborted: frontend pin changed":
+        print("The frontend pin in .env changed since the compatibility check. "
+              "Nothing rolled out; run the command again.", file=sys.stderr)
     else:
         print("Cannot read the running backend again. Nothing rolled out.", file=sys.stderr)
     record["result"] = result
@@ -609,7 +567,7 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
     be = parse_tag(args.be)
     fe = parse_tag(args.fe) if args.fe else None
     refuse_demo_fe(ctx, fe, "Deploy")
-    digests = check_registry(ctx, be, fe)
+    digests = check_registry(ctx.registry, be, fe)
     probe_fe_pin(ctx, fe, "deploy the backend only")
     tags = read_env_tags(ctx)
     before = collect_services(ctx)
@@ -621,20 +579,52 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
         if not args.force:
             raise CtlError(f"{msg} Use --force to deploy anyway.", 2)
         print(f"WARNING: {msg} Going on because of --force.")
-    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, previous)
+    compat = check_compat(ctx, be, fe, tags, args.force, "deploy")
+    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, previous, compat=compat)
     if args.dry_run:
         print("Dry run: nothing changed.")
         return 0
     confirm(ctx, args.yes)
     record = new_record(ctx, "deploy", be, fe, digests, tags, before, rollback)
+    record.update(forced=bool(args.force), compat=compat[0])
     return run_deploy(ctx, args, record, before, (previous, reason))
 
 
 # ---------------------------------------------------------------- rollback
 
-def check_compat(ctx: Ctx, be: str, fe: Optional[str]) -> Optional[str]:
-    """Returns a reason when the BE and FE versions do not fit, else None."""
-    return None  # BE/FE compatibility check, infra#106
+def check_compat(ctx: Ctx, be: str, fe: Optional[str], tags: dict, force: bool, verb: str) -> tuple[str, Optional[str]]:
+    """BE/FE range check (infra#106). Returns (status, detail): "ok", "skipped" or "forced", and the reason
+    for the last two. A declared mismatch raises CtlError unless `force`. Anything else only warns."""
+    pin = tags.get("REVEL_FRONTEND_TAG") if ctx.target.supports_fe_pin else None
+    fe_ver = fe or (pin if rb.version_of(pin) is not None else None)
+    if fe_ver is None:
+        return "skipped", "frontend version unknown"
+    labels, failed = [], []
+    for side, repo, tag in (("backend", BE_REPO, be), ("frontend", FE_REPO, fe_ver)):
+        try:
+            labels.append(ctx.registry.labels(repo, tag))
+        except Exception as exc:  # a registry failure only warns; a range read from the other image still counts
+            print(f"WARNING: cannot read the {side} image labels ({exc}).")
+            labels.append({})
+            failed.append(side)
+    if len(failed) == 2:
+        print("WARNING: compatibility not checked: cannot read the image labels.")
+        return "skipped", "registry error"
+    status, lines = rb.compat_verdict(be, fe_ver, *labels)
+    lines = [ln for ln in lines if not any(ln.startswith(f"WARNING: the {side} image") for side in failed)]
+    if status == "mismatch":
+        text = " ".join(lines)
+        if not force:
+            raise CtlError(f"{text} Use --force to {verb} anyway.", 2)
+        print(f"WARNING: {text} Going on because of --force.")
+        return "forced", text
+    if lines:
+        print("\n".join(lines))
+    return status, None if status == "ok" else (f"registry error ({failed[0]})" if failed else "no usable range label")
+
+
+def compat_line(status: str, detail: Optional[str]) -> str:
+    return {"ok": "ok", "skipped": f"skipped ({detail})", "forced": f"FORCED ({detail})"}[status]
 
 
 def rollback_target(ctx: Ctx, args: argparse.Namespace, running: Optional[str]) -> tuple[str, Optional[str], str]:
@@ -711,15 +701,12 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
             raise CtlError(f"{be} is not older than the running backend {running}: use deploy.", 2)
         raise CtlError(f"Cannot tell if {be} is older than the running backend ({reason}). "
                        "Use --force to roll back anyway.", 2)
-    digests = check_registry(ctx, be, fe)
+    digests = check_registry(ctx.registry, be, fe)
     probe_fe_pin(ctx, fe, "roll back the backend only with --be and without --fe")
     crossed = restore_only_gate(ctx, be, None if reason else running, args.force)
-    if (problem := check_compat(ctx, be, fe)) is not None:
-        if not args.force:
-            raise CtlError(f"{problem} Use --force to roll back anyway.", 2)
-        print(f"WARNING: {problem}")
+    compat = check_compat(ctx, be, fe, tags, args.force, "roll back")
     post_deploy = rb.post_deploy_mode(rollback, rollback is not False and probe_host_script(ctx, SKIP_PD_PROBE))
-    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, running, kind="rollback")
+    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, running, kind="rollback", compat=compat)
     print("\n".join(rb.plan_lines(source, crossed, post_deploy)))
     if args.dry_run:
         print("migration check: skipped in dry-run")
@@ -732,7 +719,7 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
     unknown = unknown_migrations(ctx, be)
     confirm(ctx, args.yes, "Roll back? [y/N] ")
     record = new_record(ctx, "rollback", be, fe, digests, tags, before, rollback)
-    record.update(forced=bool(args.force), unknown_migrations=unknown,
+    record.update(forced=bool(args.force), compat=compat[0], unknown_migrations=unknown,
                   post_deploy="run" if post_deploy in ("run", "cannot-skip") else "skipped",
                   restore_only=None if crossed is None else [rel for rel, _ in crossed])
     return run_deploy(ctx, args, record, before, (running, reason), pulled=True)
@@ -760,7 +747,7 @@ def build_parser() -> argparse.ArgumentParser:
     dp.add_argument("--fe", help="frontend tag (prod only)")
     dp.add_argument("--dry-run", action="store_true", help="show the plan and stop")
     dp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
-    dp.add_argument("--force", action="store_true", help="deploy a backend older than the running one")
+    dp.add_argument("--force", action="store_true", help="go on when the backend is older than the running one or the compatibility ranges do not match")
     dp.add_argument("--keep", type=_positive, default=14, help="dumps to keep (default 14)")
     rl = add("rollback", "roll back to an earlier backend version (the previous deploy by default)")
     rl.add_argument("--be", help="backend tag to roll back to (default: the previous successful deploy)")

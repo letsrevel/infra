@@ -1,6 +1,6 @@
 """Tests for `revelctl rollback` and bin/revelctl_lib.py. No ssh, docker or network.
 
-    python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py
+    python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py
 """
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import unittest
 import urllib.error
@@ -407,7 +408,9 @@ class UnknownMigrationTests(RB):
     def test_all_known(self):
         code, runner = self.run_it()
         self.assertIn("Database migrations: none newer than the latest migration of each app in the target image.", self.out)
-        self.assertNotIn("WARNING", self.out)
+        others = [ln for ln in self.out.splitlines()  # the unlabelled-image compat warnings are expected
+                  if "WARNING" in ln and not re.search(r"image \S+ has no \S+ label", ln)]
+        self.assertEqual(others, [])
         self.assertEqual(self.history_record(runner)["unknown_migrations"], 0)
 
     def test_psql_failure_says_cannot_tell_and_goes_on(self):
@@ -484,7 +487,7 @@ class SuccessTests(RB):
         self.assertEqual(self.history_record(runner)["kind"], "deploy")
         self.assertIn("./deploy-rollout.sh deploy 3.2.0", runner.remote())
         self.assertFalse(runner.find("REVEL_SKIP_POST_DEPLOY"))
-        self.assertNotIn("forced", self.history_record(runner))
+        self.assertIs(self.history_record(runner)["forced"], False)
 
     def test_history_table_shows_kind(self):
         line = json.dumps({"time": "t", "who": "me", "kind": "rollback", "be": "3.1.0", "result": "ok"})
