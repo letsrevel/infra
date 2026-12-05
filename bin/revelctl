@@ -604,7 +604,8 @@ def check_compat(ctx: Ctx, be: str, fe: Optional[str], tags: dict, force: bool, 
             raise CtlError(f"{text} Use --force to {verb} anyway.", 2)
         print(f"WARNING: {text} Going on because of --force.")
         return "forced", text
-    print("\n".join(lines))
+    if lines:
+        print("\n".join(lines))
     return status, None if status == "ok" else "no usable range label"
 
 
@@ -732,7 +733,7 @@ def build_parser() -> argparse.ArgumentParser:
     dp.add_argument("--fe", help="frontend tag (prod only)")
     dp.add_argument("--dry-run", action="store_true", help="show the plan and stop")
     dp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
-    dp.add_argument("--force", action="store_true", help="deploy a backend older than the running one")
+    dp.add_argument("--force", action="store_true", help="go on when the backend is older than the running one or the compatibility ranges do not match")
     dp.add_argument("--keep", type=_positive, default=14, help="dumps to keep (default 14)")
     rl = add("rollback", "roll back to an earlier backend version (the previous deploy by default)")
     rl.add_argument("--be", help="backend tag to roll back to (default: the previous successful deploy)")

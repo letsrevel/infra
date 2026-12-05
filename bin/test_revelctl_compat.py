@@ -97,6 +97,7 @@ class DeployTests(base.Base):
         code, runner = self.go(DEPLOY, registry=labels(">=2.40.0 <3.0.0", ">=3.0.0 <4.0.0"))
         self.assertEqual(code, 0, self.err)
         self.assertIn("Compat:   ok", self.out)
+        self.assertNotIn("\n\nTarget:", "\n" + self.out)  # no stray blank line from an empty warning list
         rec = self.history_record(runner)
         self.assertEqual((rec["compat"], rec["forced"]), ("ok", False))
 
@@ -262,6 +263,17 @@ class RegistryLabelsTests(unittest.TestCase):
             "blobs/sha256:cfg": {"config": {"Labels": LABELS}},
         })
         self.assertEqual(reg.labels("revel", "3.7.0"), LABELS)
+
+    def test_digest_token_error_is_not_a_missing_tag(self):
+        err = urllib.error.HTTPError("https://ghcr.io/token", 404, "Not Found", None, None)
+        self.addCleanup(err.close)
+
+        class TokenFails(rc.Registry):
+            def _token(self, repo):
+                raise err
+
+        with self.assertRaises(urllib.error.HTTPError):
+            TokenFails().digest("revel", "3.7.0")
 
 
 if __name__ == "__main__":

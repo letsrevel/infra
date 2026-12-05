@@ -37,8 +37,9 @@ class Registry:
             return json.load(resp)
 
     def digest(self, repo: str, tag: str) -> Optional[str]:
+        token = self._token(repo)  # outside the try: a token error is not a missing tag
         try:
-            with self._open(repo, f"manifests/{tag}", self._token(repo), "HEAD") as resp:
+            with self._open(repo, f"manifests/{tag}", token, "HEAD") as resp:
                 return resp.headers.get("Docker-Content-Digest")
         except urllib.error.HTTPError as exc:
             if exc.code == 404:

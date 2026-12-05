@@ -407,7 +407,9 @@ class UnknownMigrationTests(RB):
     def test_all_known(self):
         code, runner = self.run_it()
         self.assertIn("Database migrations: none newer than the latest migration of each app in the target image.", self.out)
-        self.assertNotIn("WARNING: restore-only", self.out)  # the unlabelled-image warnings are fine
+        others = [ln for ln in self.out.splitlines()  # the unlabelled-image compat warnings are expected
+                  if "WARNING" in ln and "label" not in ln and "compatibility" not in ln]
+        self.assertEqual(others, [])
         self.assertEqual(self.history_record(runner)["unknown_migrations"], 0)
 
     def test_psql_failure_says_cannot_tell_and_goes_on(self):
