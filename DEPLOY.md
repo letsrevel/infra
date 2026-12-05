@@ -140,8 +140,12 @@ Each side declares the range of the other side that it works with. `revelctl` re
 - A declared range that the other version does not meet: `revelctl` stops with exit 2. The message names both versions and the range. `--force` goes on. The plan then says `Compat:   FORCED (...)`.
 - A label that is missing or that `revelctl` cannot parse: it prints a WARNING and goes on. The other side still decides.
 - No label on either side: it prints a WARNING and goes on.
-- An error from the registry: it prints a WARNING and goes on. The check never stops a deploy by itself.
+- An error while it reads the labels of one image: it prints a WARNING and goes on. The range on the other image still decides.
+- An error while it reads the labels of both images: it prints a WARNING and goes on. The earlier registry check (digest, tag not found) still stops with exit 2.
 - The frontend version is unknown (`REVEL_FRONTEND_TAG` is `latest` or not set), or the target is the demo: the check is skipped.
+- Without `--fe`, the rollout uses the frontend pin in `.env`. If the pin changes after the check, `revelctl` stops before the rollout.
+
+**The order.** The rollout always updates the backend first, then the frontend. The check covers the final pair only. It does not cover the short time in which the new backend runs with the old frontend.
 
 Only `revelctl deploy` and `revelctl rollback` check the ranges. The host scripts (`./deploy.sh update <tag>`, `./deploy-rollout.sh deploy <be> [<fe>]`) do not read the labels.
 

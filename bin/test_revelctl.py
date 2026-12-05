@@ -74,8 +74,9 @@ class FakeRegistry:
 
     def labels(self, repo, tag):
         self.label_calls.append((repo, tag))
-        if self.labels_error:
-            raise self.labels_error
+        err = self.labels_error.get(repo) if isinstance(self.labels_error, dict) else self.labels_error
+        if err:  # one exception for every image, or {repo: exception}
+            raise err
         return dict(self.label_map.get((repo, tag), {}))
 
 

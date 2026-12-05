@@ -445,10 +445,14 @@ def backend_unchanged(ctx: Ctx, record: dict, before: dict, planned: tuple) -> b
     """Read .env and the running web image again. On a change since the plan (or a failed read),
     print why, write an aborted history line and return False."""
     try:
-        now = collect_services(ctx)
-        same = (running_be(read_env_tags(ctx), now) == planned
+        now, env = collect_services(ctx), read_env_tags(ctx)
+        same = (running_be(env, now) == planned
                 and now.get("web", {}).get("image_id") == before.get("web", {}).get("image_id"))
-        result = None if same else "aborted: backend changed"
+        # A checked pair without --fe: the rollout takes the frontend pin of .env, so it must not have moved.
+        pin_moved = (record.get("compat") in ("ok", "forced") and not record["fe"]
+                     and env.get("REVEL_FRONTEND_TAG") != record["previous_fe"])
+        result = ("aborted: backend changed" if not same
+                  else "aborted: frontend pin changed" if pin_moved else None)
     except CtlError as exc:
         print(str(exc), file=sys.stderr)
         result = "aborted: recheck failed"
@@ -457,6 +461,9 @@ def backend_unchanged(ctx: Ctx, record: dict, before: dict, planned: tuple) -> b
     if result == "aborted: backend changed":
         print("The running backend changed since the plan (another deploy?). "
               "Nothing rolled out; run the deploy again.", file=sys.stderr)
+    elif result == "aborted: frontend pin changed":
+        print("The frontend pin in .env changed since the compatibility check. "
+              "Nothing rolled out; run the command again.", file=sys.stderr)
     else:
         print("Cannot read the running backend again. Nothing rolled out.", file=sys.stderr)
     record["result"] = result
@@ -592,12 +599,19 @@ def check_compat(ctx: Ctx, be: str, fe: Optional[str], tags: dict, force: bool, 
     fe_ver = fe or (pin if rb.version_of(pin) is not None else None)
     if fe_ver is None:
         return "skipped", "frontend version unknown"
-    try:
-        labels = [ctx.registry.labels(repo, tag) for repo, tag in ((BE_REPO, be), (FE_REPO, fe_ver))]
-    except Exception as exc:  # any registry failure only warns: the check never blocks by itself
-        print(f"WARNING: compatibility not checked: cannot read the image labels ({exc}).")
+    labels, failed = [], []
+    for side, repo, tag in (("backend", BE_REPO, be), ("frontend", FE_REPO, fe_ver)):
+        try:
+            labels.append(ctx.registry.labels(repo, tag))
+        except Exception as exc:  # a registry failure only warns; a range read from the other image still counts
+            print(f"WARNING: cannot read the {side} image labels ({exc}).")
+            labels.append({})
+            failed.append(side)
+    if len(failed) == 2:
+        print("WARNING: compatibility not checked: cannot read the image labels.")
         return "skipped", "registry error"
     status, lines = rb.compat_verdict(be, fe_ver, *labels)
+    lines = [ln for ln in lines if not any(ln.startswith(f"WARNING: the {side} image") for side in failed)]
     if status == "mismatch":
         text = " ".join(lines)
         if not force:
@@ -606,7 +620,7 @@ def check_compat(ctx: Ctx, be: str, fe: Optional[str], tags: dict, force: bool, 
         return "forced", text
     if lines:
         print("\n".join(lines))
-    return status, None if status == "ok" else "no usable range label"
+    return status, None if status == "ok" else (f"registry error ({failed[0]})" if failed else "no usable range label")
 
 
 def compat_line(status: str, detail: Optional[str]) -> str:

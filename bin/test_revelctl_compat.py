@@ -161,12 +161,60 @@ class DeployTests(base.Base):
         self.assertIn("compatibility not checked", self.out)
         self.assertIn("Compat:   skipped (registry error)", self.out)
 
+    def test_one_side_registry_error_keeps_the_other_range(self):
+        reg = FakeRegistry(labels={("revel", "3.2.0"): {BEL: BE_RANGE}},
+                           labels_error={"revel-frontend": urllib.error.URLError("boom")})
+        code, runner = self.go(DEPLOY, registry=reg)
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read the frontend image labels", self.out)
+        self.assertIn('backend 3.2.0 requires frontend ">=2.44.0 <3.0.0"', self.err)
+
+    def test_one_side_registry_error_with_range_held(self):
+        reg = FakeRegistry(labels={("revel", "3.2.0"): {BEL: ">=2.40.0"}},
+                           labels_error={"revel-frontend": urllib.error.URLError("boom")})
+        code, runner = self.go(DEPLOY, registry=reg)
+        self.assertEqual(code, 0, self.err)
+        self.assertNotIn("has no io.letsrevel.requires.backend label", self.out)
+
+    def test_one_side_registry_error_no_range_says_why(self):
+        reg = FakeRegistry(labels_error={"revel": urllib.error.URLError("boom")})
+        code, runner = self.go(DEPLOY, registry=reg)
+        self.assertEqual(code, 0, self.err)
+        self.assertIn("Compat:   skipped (registry error (backend))", self.out)
+
     def test_non_network_registry_error_also_warns(self):
         code, _ = self.go(DEPLOY, registry=FakeRegistry(labels_error=ValueError("no linux/amd64 image")))
         self.assertEqual(code, 0, self.err)
 
 
+    def test_pin_moved_before_rollout_aborts(self):  # checked 3.2.0 + pin 2.40.0; the pin is 2.30.0 at the recheck
+        env = [base.R(0, "REVEL_TAG=3.1.0\nREVEL_FRONTEND_TAG=2.40.0\n"),
+               base.R(0, "REVEL_TAG=3.1.0\nREVEL_FRONTEND_TAG=2.30.0\n")]
+        reg = FakeRegistry(labels={("revel", "3.2.0"): {BEL: ">=2.40.0"}})
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=[("grep -E", env)], registry=reg)
+        self.assertEqual(code, 1)
+        self.assertIn("The frontend pin in .env changed since the compatibility check", self.err)
+        self.assertFalse(runner.find("deploy-rollout.sh deploy"))
+        self.assertEqual(self.history_record(runner)["result"], "aborted: frontend pin changed")
+
+    def test_pin_moved_ignored_when_not_checked(self):  # unlabelled: today's behaviour stays
+        env = [base.R(0, "REVEL_TAG=3.1.0\nREVEL_FRONTEND_TAG=2.40.0\n"),
+               base.R(0, "REVEL_TAG=3.1.0\nREVEL_FRONTEND_TAG=2.30.0\n")]
+        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=[("grep -E", env)], registry=FakeRegistry())
+        self.assertTrue(runner.find("deploy-rollout.sh deploy"))
+
+
 class RollbackTests(rbt.RB):
+    def test_pin_moved_before_rollout_aborts(self):
+        env = [base.R(0, "REVEL_TAG=3.2.0\nREVEL_FRONTEND_TAG=2.40.0\n"),
+               base.R(0, "REVEL_TAG=3.2.0\nREVEL_FRONTEND_TAG=2.30.0\n")]
+        reg = FakeRegistry(labels={("revel", "3.1.0"): {BEL: ">=2.40.0"}})
+        code, runner = self.go(["rollback", "--be", "3.1.0", "--yes"], rules=[("grep -E", env)] + rbt.ok_rules(),
+                               registry=reg)
+        self.assertEqual(code, 1, self.err)
+        self.assertIn("The frontend pin in .env changed since the compatibility check", self.err)
+        self.assertFalse(runner.find("deploy-rollout.sh deploy"))
+
     def test_pair_refused(self):  # history gives 3.1.0 + 2.40.0
         reg = FakeRegistry(labels={("revel", "3.1.0"): {BEL: ">=2.44.0"}})
         code, runner = self.go(["rollback", "--yes"], registry=reg)
