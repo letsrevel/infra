@@ -214,6 +214,6 @@ To remove dangling images by hand, see `docker image prune -f` in [MAINTENANCE.m
 ## Tests
 
 ```bash
-python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
+python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
 bash tests/test-deploy-tags.sh             # deploy-rollout.sh tag arguments and the post-deploy skip, with docker stubbed
 ```

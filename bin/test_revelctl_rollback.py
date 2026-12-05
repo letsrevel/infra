@@ -1,6 +1,6 @@
 """Tests for `revelctl rollback` and bin/revelctl_lib.py. No ssh, docker or network.
 
-    python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py
+    python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py
 """
 from __future__ import annotations
 

@@ -26,4 +26,4 @@ jobs:
         with:
           python-version: "3.10" # the oldest interpreter the tool supports
       - name: Unit tests
-        run: python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py
+        run: python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py
