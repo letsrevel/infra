@@ -141,9 +141,9 @@ Each side declares the range of the other side that it works with. `revelctl` re
 - A label that is missing or that `revelctl` cannot parse: it prints a WARNING and goes on. The other side still decides.
 - No label on either side: it prints a WARNING and goes on.
 - An error while it reads the labels of one image: it prints a WARNING and goes on. The range on the other image still decides.
-- An error while it reads the labels of both images: it prints a WARNING and goes on. The earlier registry check (digest, tag not found) still stops with exit 2.
+- An error while it reads the labels of both images: it prints a WARNING and goes on. The earlier registry check still stops with exit 2 when the backend image or the `--fe` image is not found.
 - The frontend version is unknown (`REVEL_FRONTEND_TAG` is `latest` or not set), or the target is the demo: the check is skipped.
-- Without `--fe`, the rollout uses the frontend pin in `.env`. If the pin changes after the check, `revelctl` stops before the rollout.
+- Without `--fe`, the rollout uses the frontend pin in `.env`. If the result is `ok` or `FORCED` and the pin changes after the check, `revelctl` stops with exit 1 before the rollout.
 
 **The order.** The rollout always updates the backend first, then the frontend. The check covers the final pair only. It does not cover the short time in which the new backend runs with the old frontend.
 

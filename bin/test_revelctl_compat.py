@@ -186,7 +186,6 @@ class DeployTests(base.Base):
         code, _ = self.go(DEPLOY, registry=FakeRegistry(labels_error=ValueError("no linux/amd64 image")))
         self.assertEqual(code, 0, self.err)
 
-
     def test_pin_moved_before_rollout_aborts(self):  # checked 3.2.0 + pin 2.40.0; the pin is 2.30.0 at the recheck
         env = [base.R(0, "REVEL_TAG=3.1.0\nREVEL_FRONTEND_TAG=2.40.0\n"),
                base.R(0, "REVEL_TAG=3.1.0\nREVEL_FRONTEND_TAG=2.30.0\n")]
