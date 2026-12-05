@@ -31,10 +31,10 @@ from typing import Any, Callable, Optional
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import revelctl_lib as rb  # noqa: E402  (pure helpers; needs the line above)
 from revelctl_lib import (  # noqa: E402
-    TAG_RE, image_tag, is_rollback, parse_ps, rollback_notice, running_be, tag_version as _version)
+    TAG_RE, CtlError, image_tag, is_rollback, parse_ps, rollback_notice, running_be, tag_version as _version)
+from revelctl_registry import BE_REPO, FE_REPO, Registry, check_registry  # noqa: E402
 
 SERVICES = ["web", "celery_default", "celery_webhooks", "beat", "telegram", "frontend"]
-BE_REPO, FE_REPO = "revel", "revel-frontend"
 IMAGE_PREFIX = "ghcr.io/letsrevel/"
 KEEP_IMAGES = 3
 HISTORY_FILE = "deploy-history.jsonl"
@@ -53,14 +53,6 @@ SKIP_PD_PROBE = "grep -qF 'REVEL_SKIP_POST_DEPLOY' deploy-rollout.sh"
 SHOW_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.py showmigrations --plan"
 DB_MIGRATIONS_CMD = ("docker exec revel_postgres sh -c 'psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -Atc "
                      "\"SELECT app || chr(46) || name FROM django_migrations\"'")
-
-
-class CtlError(Exception):
-    """A user-facing failure. `code` is the process exit code."""
-
-    def __init__(self, msg: str, code: int = 1):
-        super().__init__(msg)
-        self.code = code
 
 
 @dataclass(frozen=True)
@@ -104,32 +96,6 @@ class Runner:
         if check and res.returncode != 0:
             raise CtlError(f"command failed (exit {res.returncode}): {argv[0]}")
         return res
-
-
-class Registry:
-    """Anonymous GHCR manifest lookup. Returns the digest or None when the tag is missing."""
-
-    ACCEPT = ", ".join([
-        "application/vnd.oci.image.index.v1+json",
-        "application/vnd.docker.distribution.manifest.list.v2+json",
-        "application/vnd.docker.distribution.manifest.v2+json",
-        "application/vnd.oci.image.manifest.v1+json",
-    ])
-
-    def digest(self, repo: str, tag: str) -> Optional[str]:
-        token_url = f"https://ghcr.io/token?scope=repository:letsrevel/{repo}:pull"
-        with urllib.request.urlopen(token_url, timeout=15) as resp:
-            token = json.load(resp)["token"]
-        req = urllib.request.Request(
-            f"https://ghcr.io/v2/letsrevel/{repo}/manifests/{tag}", method="HEAD",
-            headers={"Authorization": f"Bearer {token}", "Accept": self.ACCEPT})
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                return resp.headers.get("Docker-Content-Digest")
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return None
-            raise
 
 
 def fetch_url_text(url: str) -> str:
@@ -385,22 +351,6 @@ def cmd_backup(ctx: Ctx, args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- deploy
 
-def check_registry(ctx: Ctx, be: str, fe: Optional[str]) -> dict[str, Optional[str]]:
-    digests: dict[str, Optional[str]] = {}
-    for key, repo, tag in (("be", BE_REPO, be), ("fe", FE_REPO, fe)):
-        if tag is None:
-            digests[key] = None
-            continue
-        try:
-            digest = ctx.registry.digest(repo, tag)
-        except (urllib.error.URLError, OSError, KeyError, ValueError) as exc:
-            raise CtlError(f"Cannot check ghcr.io/letsrevel/{repo}:{tag}: {exc}", 2)
-        if digest is None:
-            raise CtlError(f"Tag not found: ghcr.io/letsrevel/{repo}:{tag}", 2)
-        digests[key] = digest
-    return digests
-
-
 def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, keep: int,
                rollback: bool | str = False, reason: Optional[str] = None, previous: Optional[str] = None,
                kind: str = "deploy") -> None:
@@ -609,7 +559,7 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
     be = parse_tag(args.be)
     fe = parse_tag(args.fe) if args.fe else None
     refuse_demo_fe(ctx, fe, "Deploy")
-    digests = check_registry(ctx, be, fe)
+    digests = check_registry(ctx.registry, be, fe)
     probe_fe_pin(ctx, fe, "deploy the backend only")
     tags = read_env_tags(ctx)
     before = collect_services(ctx)
@@ -711,7 +661,7 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
             raise CtlError(f"{be} is not older than the running backend {running}: use deploy.", 2)
         raise CtlError(f"Cannot tell if {be} is older than the running backend ({reason}). "
                        "Use --force to roll back anyway.", 2)
-    digests = check_registry(ctx, be, fe)
+    digests = check_registry(ctx.registry, be, fe)
     probe_fe_pin(ctx, fe, "roll back the backend only with --be and without --fe")
     crossed = restore_only_gate(ctx, be, None if reason else running, args.force)
     if (problem := check_compat(ctx, be, fe)) is not None:

@@ -20,6 +20,14 @@ _NUMBER_RE = re.compile(r"^(\d{4})_")
 CHANGELOG_URL = "https://raw.githubusercontent.com/letsrevel/revel-backend/v{tag}/CHANGELOG.md"
 
 
+class CtlError(Exception):
+    """A user-facing failure. `code` is the process exit code."""
+
+    def __init__(self, msg: str, code: int = 1):
+        super().__init__(msg)
+        self.code = code
+
+
 def version_of(tag: Optional[str]) -> Optional[tuple]:
     """(major, minor, patch) of 'X.Y.Z', 'X.Y.Z-suffix' or either with a leading 'v'. Else None."""
     if not isinstance(tag, str):
