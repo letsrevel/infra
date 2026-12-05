@@ -133,7 +133,7 @@ Each side declares the range of the other side that it works with. `revelctl` re
 
 **The format.** A range has 1 to 4 comparators. Separate them with spaces. A comparator is an operator and a version: `>=`, `>`, `<=`, `<` or `==`, then `X.Y.Z`. Use digits only. Do not use `v` or a suffix. All comparators must hold. Example: `>=2.44.0 <3.0.0`.
 
-**The versions.** The backend version is the target backend. The frontend version is `--fe`. Without `--fe`, it is the `REVEL_FRONTEND_TAG` that `.env` has now. A rollback without `--fe` first takes the frontend from the history line (`fe`, else `previous_fe`), and uses the `.env` pin only when the history line has none. A suffix such as `-rc1` is ignored in the comparison.
+**The versions.** The backend version is the target backend. The frontend version is `--fe`. Without `--fe`, it is the `REVEL_FRONTEND_TAG` that `.env` has now. A rollback without `--be` and without `--fe` takes the frontend from the history line (`fe`, else `previous_fe`). It uses the `.env` pin when the history line has no frontend or has `latest`. A rollback with `--be` and without `--fe` does not read the history, so it uses the `.env` pin. A suffix such as `-rc1` is ignored in the comparison.
 
 **The policy.** `deploy` and `rollback` run the check after the registry check and before the plan.
 

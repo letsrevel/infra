@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import unittest
 import urllib.error
@@ -408,7 +409,7 @@ class UnknownMigrationTests(RB):
         code, runner = self.run_it()
         self.assertIn("Database migrations: none newer than the latest migration of each app in the target image.", self.out)
         others = [ln for ln in self.out.splitlines()  # the unlabelled-image compat warnings are expected
-                  if "WARNING" in ln and "label" not in ln and "compatibility" not in ln]
+                  if "WARNING" in ln and not re.search(r"image \S+ has no \S+ label", ln)]
         self.assertEqual(others, [])
         self.assertEqual(self.history_record(runner)["unknown_migrations"], 0)
 
