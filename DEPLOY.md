@@ -143,6 +143,8 @@ Each side declares the range of the other side that it works with. `revelctl` re
 - An error from the registry: it prints a WARNING and goes on. The check never stops a deploy by itself.
 - The frontend version is unknown (`REVEL_FRONTEND_TAG` is `latest` or not set), or the target is the demo: the check is skipped.
 
+Only `revelctl deploy` and `revelctl rollback` check the ranges. The host scripts (`./deploy.sh update <tag>`, `./deploy-rollout.sh deploy <be> [<fe>]`) do not read the labels.
+
 **The plan and the history.** The plan has one line: `Compat:   ok`, `Compat:   skipped (<reason>)` or `Compat:   FORCED (<reason>)`. The history line has `compat` with `ok`, `skipped` or `forced`, and `forced` with `true` or `false`.
 
 ## Backups
