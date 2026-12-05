@@ -195,5 +195,74 @@ class RollbackTests(rbt.RB):
         self.assertEqual(self.history_record(runner)["compat"], "skipped")
 
 
+class CannedRegistry(rc.Registry):
+    """The real Registry.labels() over canned JSON: no token request, no network."""
+
+    def __init__(self, responses):
+        self.responses, self.calls = responses, []
+
+    def _token(self, repo):
+        return "tok"
+
+    def _json(self, repo, path, token, accept=None):
+        self.calls.append((repo, path, accept))
+        return self.responses[path]
+
+
+ATT = {"digest": "sha256:att", "platform": {"os": "unknown", "architecture": "unknown"}}
+ARM = {"digest": "sha256:arm", "platform": {"os": "linux", "architecture": "arm64"}}
+AMD = {"digest": "sha256:amd", "platform": {"os": "linux", "architecture": "amd64"}}
+LABELS = {"io.letsrevel.requires.frontend": ">=2.44.0 <3.0.0"}
+
+
+class RegistryLabelsTests(unittest.TestCase):
+    def test_index_picks_linux_amd64(self):
+        reg = CannedRegistry({
+            "manifests/3.7.0": {"manifests": [ATT, ARM, AMD]},
+            "manifests/sha256:amd": {"config": {"digest": "sha256:cfg"}},
+            "blobs/sha256:cfg": {"config": {"Labels": LABELS}},
+        })
+        self.assertEqual(reg.labels("revel", "3.7.0"), LABELS)
+        self.assertEqual(reg.calls, [
+            ("revel", "manifests/3.7.0", None),
+            ("revel", "manifests/sha256:amd", None),
+            ("revel", "blobs/sha256:cfg", "*/*"),
+        ])
+
+    def test_plain_manifest_has_two_calls(self):
+        reg = CannedRegistry({
+            "manifests/3.7.0": {"config": {"digest": "sha256:cfg"}},
+            "blobs/sha256:cfg": {"config": {"Labels": LABELS}},
+        })
+        self.assertEqual(reg.labels("revel", "3.7.0"), LABELS)
+        self.assertEqual(len(reg.calls), 2)
+        self.assertEqual(reg.calls[-1], ("revel", "blobs/sha256:cfg", "*/*"))
+
+    def test_null_labels_and_missing_config_return_empty(self):
+        reg = CannedRegistry({
+            "manifests/3.7.0": {"config": {"digest": "sha256:cfg"}},
+            "blobs/sha256:cfg": {"config": {"Labels": None}},
+        })
+        self.assertEqual(reg.labels("revel", "3.7.0"), {})
+        reg = CannedRegistry({
+            "manifests/3.7.0": {"config": {"digest": "sha256:cfg"}},
+            "blobs/sha256:cfg": {"architecture": "amd64"},
+        })
+        self.assertEqual(reg.labels("revel", "3.7.0"), {})
+
+    def test_index_without_amd64_raises(self):
+        reg = CannedRegistry({"manifests/3.7.0": {"manifests": [ATT, ARM]}})
+        with self.assertRaises(ValueError):
+            reg.labels("revel", "3.7.0")
+
+    def test_null_platform_entry_is_skipped(self):
+        reg = CannedRegistry({
+            "manifests/3.7.0": {"manifests": [ATT, {"digest": "sha256:x", "platform": None}, AMD]},
+            "manifests/sha256:amd": {"config": {"digest": "sha256:cfg"}},
+            "blobs/sha256:cfg": {"config": {"Labels": LABELS}},
+        })
+        self.assertEqual(reg.labels("revel", "3.7.0"), LABELS)
+
+
 if __name__ == "__main__":
     unittest.main()
