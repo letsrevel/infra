@@ -1,0 +1,42 @@
+# Run: docker run --rm -v "$PWD/observability:/o" --entrypoint promtool prom/prometheus:v2.53.0 \
+#   test rules /o/alerts-tests/application.test.yml
+# Lives outside observability/alerts/ so Prometheus (rule_files: alerts/*.yml) never loads it.
+rule_files:
+  - ../alerts/application.yml
+
+evaluation_interval: 30s
+
+tests:
+  # revel-backend#1715: a task fails and stays failed. It fires after 10m and not before.
+  # Then a deploy retries it, the row is SUCCEEDED (gauge 0), and the alert clears.
+  - interval: 1m
+    input_series:
+      - series: 'revel_post_deploy_tasks_failed{task_id="stripe.sync_webhooks"}'
+        values: '0x2 1x30 0x10'
+      - series: 'revel_post_deploy_tasks_failed{task_id="other"}'
+        values: '0x43'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PostDeployTaskFailed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PostDeployTaskFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "A post-deploy task failed"
+              description: "A post-deploy task is in the FAILED state. Read its output in the admin (PostDeployTaskRun) and fix the cause. Then run `docker compose exec web python manage.py run_post_deploy`. See docs/adr/0021-post-deploy-tasks.md in revel-backend."
+      - eval_time: 40m
+        alertname: PostDeployTaskFailed
+        exp_alerts: []
+
+  # A failure that a retry fixes within 10m never pages.
+  - interval: 1m
+    input_series:
+      - series: 'revel_post_deploy_tasks_failed{task_id="a"}'
+        values: '0x2 1x5 0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PostDeployTaskFailed
+        exp_alerts: []

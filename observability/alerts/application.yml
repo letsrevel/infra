@@ -195,3 +195,17 @@ groups:
         annotations:
           summary: "High user registration rate"
           description: "Detecting {{ $value }} registrations per second. Verify if legitimate."
+
+      # A post-deploy task (revel-backend ADR-0021) failed and stays failed. The runner is a
+      # one-shot container, so the web container exports the gauge from the database at scrape
+      # time (revel-backend#1715). One row per task: 1 means the latest run FAILED. The next
+      # deploy retries the task and clears the gauge. `for: 10m` lets a retry in the same
+      # deploy finish. If the web container is down, ServiceDown covers it.
+      - alert: PostDeployTaskFailed
+        expr: max(revel_post_deploy_tasks_failed) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A post-deploy task failed"
+          description: "A post-deploy task is in the FAILED state. Read its output in the admin (PostDeployTaskRun) and fix the cause. Then run `docker compose exec web python manage.py run_post_deploy`. See docs/adr/0021-post-deploy-tasks.md in revel-backend."

@@ -130,8 +130,9 @@ This reduces notification spam by bundling related alerts.
 - **HighAuthenticationFailureRate** - Possible brute force attack
 - **ElevatedRateLimiting** - Sustained HTTP 429s (throttling); see `docs/runbooks/rate-limit-429s.md` in revel-backend
 
-> No alert detects a stopped Telegram bot. The `telegram` container exports no metrics and
-> is not scraped, so the old `TelegramBotDown` rule could never fire and was removed (infra#77).
+- **PostDeployTaskFailed** - A post-deploy task is in the FAILED state for 10 minutes. The `web` container exports `revel_post_deploy_tasks_failed{task_id}` from the database at scrape time (revel-backend#1715)
+
+> The `telegram` container exports no metrics and is not scraped, so the old `TelegramBotDown` rule could never fire and was removed (infra#77). The bot is now watched through its heartbeat log line: see the Loki alerts below.
 
 #### Info
 - **LowActiveUsers** - Fewer than 20 real requests (scrapes and healthchecks excluded) in the past hour, for 2h
@@ -141,7 +142,7 @@ This reduces notification spam by bundling related alerts.
 ### Frontend Alerts (`alerts/frontend.yml`)
 
 #### Critical
-- **FrontendHighErrorRate** - 5xx share above 5% and at least 25 5xx responses in 5 minutes, or 5xx share above 50%, at least 25 5xx responses in 30 minutes and a 5xx in the last 5 minutes (a full outage on a quiet instance). Both branches give one alert, so a switch between them does not restart `for`
+- **FrontendHighErrorRate** - 5xx share above 5% and at least 25 5xx responses in 5 minutes, or 5xx share above 50%, at least 25 5xx responses in 30 minutes and a 5xx in the last 5 minutes (a full outage on a quiet instance). Both branches give one alert, so a switch between them does not restart `for`. The alert stays silent while the backend 429 rate is at least half of the frontend 5xx rate: one client that floods the site is rate limited, and an old frontend turned those 429s into 5xx (infra#115). Frontend fe#1368 passes 429 through, but the clause stays for old frontend versions and other mappings
 - **NoSuccessfulLogins** - No successful login in 12 hours, although the API has live traffic
 - **CanaryLoginFailed** - The synthetic login canary has not succeeded for more than 30 minutes
 
@@ -149,7 +150,7 @@ This reduces notification spam by bundling related alerts.
 - **FrontendDown** - The frontend metrics endpoint is down
 - **FrontendSSRErrors** - Unhandled SSR errors are elevated
 
-### Loki Alerts (`loki-rules/refunds.yaml`)
+### Loki Alerts (`loki-rules/refunds.yaml`, `loki-rules/telegram.yaml`)
 
 The Loki ruler evaluates these rules (tenant `fake`, mounted read-only at `/loki/rules-local/fake`).
 Each rule matches a backend structlog event name as the log line.
@@ -159,6 +160,10 @@ The Pushover warning and info messages show only the summary, so each Loki rule 
 - **RefundFailed** - An automatic refund failed or could not start
 - **RefundFailedAfterCreated** - A refund that Revel recorded failed later at Stripe
 - **AccountDeletionFailed** - An account deletion failed
+
+#### Warning
+- **TelegramBotNoHeartbeat** - No `telegram_bot_heartbeat` log line for 15 minutes (the bot logs one every 5 minutes). It stays silent when the bot logged no heartbeat in the last 7 days, for example a deploy without the `telegram` profile (infra#114)
+- **TelegramBotRestartLoop** - More than 6 heartbeats in 15 minutes. Each start logs one at once, so this means the container restarts again and again. The heartbeat shows that the event loop runs. It does not prove that polling works
 
 #### Info
 - **AccountErasureNotQueued** - An admin or ban account deletion was not queued. No automatic retry: queue it again by hand. It is info, so it does not page at night

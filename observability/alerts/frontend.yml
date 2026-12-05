@@ -40,19 +40,33 @@ groups:
         # alert keeps one identity when the match moves between them. A label
         # that names the branch would restart `for` at each switch, and an
         # outage near the 5m floor could then never page (infra#113 review).
+        # infra#115: a client that floods the site gets 429s from the backend, and an old
+        # frontend turned them into 5xx (41.6% 5xx on 2026-12-04 from one IP). The frontend
+        # metric has no client label, so both branches use `unless`: no alert while the
+        # backend 429 rate is at least half of the frontend 5xx rate. A real outage has no
+        # such 429s. fe#1368 passes 429 through, but old frontend versions and other
+        # mappings can still do this, so keep the clause.
         expr: |
           (
-            (sum(rate(frontend_http_requests_total{status=~"5.."}[5m])) / sum(rate(frontend_http_requests_total[5m]))) * 100 > 5
-            and
-            sum(increase(frontend_http_requests_total{status=~"5.."}[5m])) >= 25
+            (
+              (sum(rate(frontend_http_requests_total{status=~"5.."}[5m])) / sum(rate(frontend_http_requests_total[5m]))) * 100 > 5
+              and
+              sum(increase(frontend_http_requests_total{status=~"5.."}[5m])) >= 25
+            )
+            or on()
+            (
+              (sum(rate(frontend_http_requests_total{status=~"5.."}[30m])) / sum(rate(frontend_http_requests_total[30m]))) * 100 > 50
+              and
+              sum(increase(frontend_http_requests_total{status=~"5.."}[30m])) >= 25
+              and
+              sum(increase(frontend_http_requests_total{status=~"5.."}[5m])) > 0
+            )
           )
-          or on()
+          unless on()
           (
-            (sum(rate(frontend_http_requests_total{status=~"5.."}[30m])) / sum(rate(frontend_http_requests_total[30m]))) * 100 > 50
-            and
-            sum(increase(frontend_http_requests_total{status=~"5.."}[30m])) >= 25
-            and
-            sum(increase(frontend_http_requests_total{status=~"5.."}[5m])) > 0
+            sum(rate(django_http_responses_total_by_status_total{status="429"}[5m]))
+            >=
+            0.5 * sum(rate(frontend_http_requests_total{status=~"5.."}[5m]))
           )
         for: 5m
         labels:

@@ -624,3 +624,47 @@ tests:
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
               description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+
+  # infra#115: one client floods the site. The backend answers 429 and the frontend
+  # (old version) turns each 429 into a 503. 5xx at 10/min and 429 at 10/min next to 2 req/min
+  # of 200s: share and volume are above the thresholds, but the 5xx are rate limiting.
+  # Without the `unless` clause this pages at 11m (run on main to see it).
+  - interval: 30s
+    input_series:
+      - series: 'frontend_http_requests_total{status="200"}'
+        values: '0+1x120'
+      - series: 'frontend_http_requests_total{status="503"}'
+        values: '0+5x120'
+      - series: 'django_http_responses_total_by_status_total{status="429"}'
+        values: '0+5x120'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: FrontendHighErrorRate
+        exp_alerts: []
+
+  # A real outage with unrelated light throttling: the same 5xx, but the backend sends only
+  # 1 x 429 per minute. That is below half of the 5xx rate, so the alert must still fire.
+  - interval: 30s
+    input_series:
+      - series: 'frontend_http_requests_total{status="200"}'
+        values: '0+1x120'
+      - series: 'frontend_http_requests_total{status="503"}'
+        values: '0+5x120'
+      - series: 'django_http_responses_total_by_status_total{status="429"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: FrontendHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: frontend
+            exp_annotations:
+              summary: "High frontend HTTP 5xx error rate"
+              description: "Frontend 5xx error rate is 83.3% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
