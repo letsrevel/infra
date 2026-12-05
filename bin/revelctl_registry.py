@@ -21,20 +21,43 @@ class Registry:
         "application/vnd.oci.image.manifest.v1+json",
     ])
 
-    def digest(self, repo: str, tag: str) -> Optional[str]:
-        token_url = f"https://ghcr.io/token?scope=repository:letsrevel/{repo}:pull"
-        with urllib.request.urlopen(token_url, timeout=15) as resp:
-            token = json.load(resp)["token"]
+    def _token(self, repo: str) -> str:
+        with urllib.request.urlopen(f"https://ghcr.io/token?scope=repository:letsrevel/{repo}:pull",
+                                    timeout=15) as resp:
+            return json.load(resp)["token"]
+
+    def _open(self, repo: str, path: str, token: str, method: str = "GET", accept: Optional[str] = None):
         req = urllib.request.Request(
-            f"https://ghcr.io/v2/letsrevel/{repo}/manifests/{tag}", method="HEAD",
-            headers={"Authorization": f"Bearer {token}", "Accept": self.ACCEPT})
+            f"https://ghcr.io/v2/letsrevel/{repo}/{path}", method=method,
+            headers={"Authorization": f"Bearer {token}", "Accept": accept or self.ACCEPT})
+        return urllib.request.urlopen(req, timeout=15)  # follows the blob redirect
+
+    def _json(self, repo: str, path: str, token: str, accept: Optional[str] = None) -> dict:
+        with self._open(repo, path, token, accept=accept) as resp:
+            return json.load(resp)
+
+    def digest(self, repo: str, tag: str) -> Optional[str]:
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with self._open(repo, f"manifests/{tag}", self._token(repo), "HEAD") as resp:
                 return resp.headers.get("Docker-Content-Digest")
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None
             raise
+
+    def labels(self, repo: str, tag: str) -> dict[str, str]:
+        """The image config labels (linux/amd64 for an index). Raises on any registry error."""
+        token = self._token(repo)
+        manifest = self._json(repo, f"manifests/{tag}", token)
+        if "manifests" in manifest:  # an index: skip the attestation entries (platform unknown/unknown)
+            pick = next((m for m in manifest["manifests"]
+                         if (m.get("platform") or {}).get("os") == "linux"
+                         and (m.get("platform") or {}).get("architecture") == "amd64"), None)
+            if pick is None:
+                raise ValueError("no linux/amd64 image in the index")
+            manifest = self._json(repo, f"manifests/{pick['digest']}", token)
+        config = self._json(repo, f"blobs/{manifest['config']['digest']}", token, accept="*/*")
+        return (config.get("config") or {}).get("Labels") or {}
 
 
 def check_registry(registry: Registry, be: str, fe: Optional[str]) -> dict[str, Optional[str]]:

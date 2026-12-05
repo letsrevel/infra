@@ -1,6 +1,6 @@
 """Tests for `revelctl rollback` and bin/revelctl_lib.py. No ssh, docker or network.
 
-    python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py
+    python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py
 """
 from __future__ import annotations
 
@@ -407,7 +407,7 @@ class UnknownMigrationTests(RB):
     def test_all_known(self):
         code, runner = self.run_it()
         self.assertIn("Database migrations: none newer than the latest migration of each app in the target image.", self.out)
-        self.assertNotIn("WARNING", self.out)
+        self.assertNotIn("WARNING: restore-only", self.out)  # the unlabelled-image warnings are fine
         self.assertEqual(self.history_record(runner)["unknown_migrations"], 0)
 
     def test_psql_failure_says_cannot_tell_and_goes_on(self):
@@ -484,7 +484,7 @@ class SuccessTests(RB):
         self.assertEqual(self.history_record(runner)["kind"], "deploy")
         self.assertIn("./deploy-rollout.sh deploy 3.2.0", runner.remote())
         self.assertFalse(runner.find("REVEL_SKIP_POST_DEPLOY"))
-        self.assertNotIn("forced", self.history_record(runner))
+        self.assertIs(self.history_record(runner)["forced"], False)
 
     def test_history_table_shows_kind(self):
         line = json.dumps({"time": "t", "who": "me", "kind": "rollback", "be": "3.1.0", "result": "ok"})

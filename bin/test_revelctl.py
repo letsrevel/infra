@@ -61,13 +61,22 @@ class FakeRunner:
 
 
 class FakeRegistry:
-    def __init__(self, missing=()):
+    def __init__(self, missing=(), labels=None, labels_error=None):
         self.missing = set(missing)
         self.asked = []
+        self.label_calls = []
+        self.label_map = labels or {}  # {(repo, tag): {label: value}}; absent = an unlabelled image
+        self.labels_error = labels_error
 
     def digest(self, repo, tag):
         self.asked.append((repo, tag))
         return None if tag in self.missing else f"sha256:reg-{repo}-{tag}"
+
+    def labels(self, repo, tag):
+        self.label_calls.append((repo, tag))
+        if self.labels_error:
+            raise self.labels_error
+        return dict(self.label_map.get((repo, tag), {}))
 
 
 def ps_json(fe=True):

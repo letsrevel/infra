@@ -225,3 +225,63 @@ def rollback_notice(rollback: bool | str, previous: Optional[str], reason: Optio
         return (f"Cannot tell if the target is older than the running backend ({previous or 'not set'}); "
                 "a backup runs first.")
     return None
+
+
+# ---------------------------------------------------------------- compatibility ranges (infra#106)
+
+BE_LABEL = "io.letsrevel.requires.frontend"  # on the backend image: the frontend range it needs
+FE_LABEL = "io.letsrevel.requires.backend"  # on the frontend image: the backend range it needs
+_COMPARATOR_RE = re.compile(r"(>=|>|<=|<|==)([0-9]+)\.([0-9]+)\.([0-9]+)")
+_RANGE_SPLIT_RE = re.compile(r" +")
+_OPS = {">=": lambda a, b: a >= b, ">": lambda a, b: a > b, "<=": lambda a, b: a <= b,
+        "<": lambda a, b: a < b, "==": lambda a, b: a == b}
+
+
+def parse_range(text: str) -> list[tuple[str, tuple[int, int, int]]]:
+    """1 to 4 comparators such as ">=2.44.0 <3.0.0", separated by ASCII spaces. Else ValueError."""
+    parts = [p for p in _RANGE_SPLIT_RE.split(text) if p] if isinstance(text, str) else []
+    if not 1 <= len(parts) <= 4:
+        raise ValueError(f"bad range: {text!r}")
+    out = []
+    for part in parts:
+        m = _COMPARATOR_RE.fullmatch(part)
+        if m is None or not part.isascii():
+            raise ValueError(f"bad comparator {part!r} in range {text!r}")
+        out.append((m.group(1), (int(m.group(2)), int(m.group(3)), int(m.group(4)))))
+    return out
+
+
+def in_range(version: tuple, rng: list[tuple[str, tuple[int, int, int]]]) -> bool:
+    return all(_OPS[op](tuple(version), bound) for op, bound in rng)
+
+
+def compat_verdict(be: Optional[str], fe: Optional[str], be_labels: dict, fe_labels: dict) -> tuple[str, list[str]]:
+    """("ok" | "skipped" | "mismatch", lines). `be_labels` are the labels of the backend image, `fe_labels`
+    those of the frontend image. A missing or unparseable label only warns; a declared range that fails
+    gives "mismatch". "ok" needs at least one range that holds."""
+    bv, fv = version_of(be), version_of(fe)
+    if bv is None or fv is None:
+        return "skipped", ["WARNING: compatibility not checked: a version is unknown."]
+    lines: list[str] = []
+    bad: list[str] = []
+    held = 0
+    # (who declares, its version, its label, its labels, the other side, the other version)
+    for who, name, label, labels, other, oname, over in (
+            ("backend", be, BE_LABEL, be_labels, "frontend", fe, fv),
+            ("frontend", fe, FE_LABEL, fe_labels, "backend", be, bv)):
+        raw = labels.get(label)
+        if raw is None:
+            lines.append(f"WARNING: the {who} image {name} has no {label} label: its range is not checked.")
+            continue
+        try:
+            rng = parse_range(raw)
+        except ValueError:
+            lines.append(f"WARNING: the {who} image {name} has an unusable {label} label {raw!r}: ignored.")
+            continue
+        if in_range(over, rng):
+            held += 1
+        else:
+            bad.append(f'{who} {name} requires {other} "{raw}"; {other} {oname} is outside it.')
+    if bad:
+        return "mismatch", bad
+    return ("ok" if held else "skipped"), lines

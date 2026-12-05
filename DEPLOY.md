@@ -46,7 +46,7 @@ It then runs `migrate --check` for the version tag of the running `web` image in
 
 1. It checks that both tags exist in `ghcr.io/letsrevel`. A missing tag stops the deploy before any host contact.
 2. With `--fe`, it checks that the host's `deploy-rollout.sh` accepts a frontend tag (see "Frontend pin").
-3. It reads the current state from the host (read-only) and shows the plan: current and target versions, and the target digests.
+3. It reads the current state from the host (read-only) and shows the plan: current and target versions, the target digests and the `Compat:` line (see "Compatibility ranges").
    If the target backend is older than the running backend, it stops. Use `revelctl rollback --be <tag>` for a downgrade. The rollback checks restore-only releases, warns about unknown migrations and skips the post-deploy tasks. `--force` deploys anyway. When the order cannot be told, the deploy does not stop.
 4. With `--dry-run` it stops here. A dry run changes nothing on the host.
 5. It asks `Deploy? [y/N]`. `--yes` skips the question. Without a terminal and without `--yes`, it stops.
@@ -89,7 +89,9 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 | `kind` | `deploy` or `rollback` (a line from before `kind` existed has no such key) |
 | `rollback` | `true`, `false` or `unknown`: whether the target is older than the running backend image. It is `unknown` when the order cannot be told: the running `web` image has no version tag (for example `latest`, or no `web` container), or the `.env` tag and the tag of the running image differ |
 | `backup` | the local path of the backup, or `null` |
-| `forced`, `restore_only`, `unknown_migrations`, `post_deploy` | only on `rollback` lines. `forced`: `--force` was used. `restore_only`: the releases with a restore-only marker that the rollback crosses (`[]` for none, `null` when the check did not run). `unknown_migrations`: how many migrations or apps in the database the target image does not know (`unknown` when the check could not read them). `post_deploy`: `skipped` or `run` (a roll forward, or a host script that cannot skip the tasks) |
+| `compat` | `ok`, `skipped` or `forced`: the result of the compatibility check (see "Compatibility ranges"). `deploy` and `rollback` lines |
+| `forced` | `true` when `--force` was used. `deploy` and `rollback` lines |
+| `restore_only`, `unknown_migrations`, `post_deploy` | only on `rollback` lines. `restore_only`: the releases with a restore-only marker that the rollback crosses (`[]` for none, `null` when the check did not run). `unknown_migrations`: how many migrations or apps in the database the target image does not know (`unknown` when the check could not read them). `post_deploy`: `skipped` or `run` (a roll forward, or a host script that cannot skip the tasks) |
 | `result` | `ok`, `rollout failed (exit N)`, `interrupted` (Ctrl-C or a dropped `ssh` connection during the rollout), `aborted: backup failed`, `aborted: backend changed` (the running backend changed since the plan) or `aborted: recheck failed` (the second read of the running backend failed) |
 
 `revelctl history` prints the last lines as a table.
@@ -119,6 +121,29 @@ When a restore is needed, see [Restore a dump](#restore-a-dump).
 **Unknown migrations.** After the pull and before the question, `revelctl` compares the migrations in the database with the migrations in the target image. It prints a WARNING for each app. The WARNING lists the database rows with a number higher than the latest migration of that app in the image. It does not compare names: a migration with a lower number that only the database has (for example a merge migration) is not listed. It lists the apps that the image does not have apart. It never stops because of this check. If it cannot read the lists, it says so and goes on. `--dry-run` skips this check, because it needs the image. Without `--yes` and without a terminal, `revelctl` stops before the pull.
 
 **Dry run.** `--dry-run` runs only read commands on the host. It does not pull the image.
+
+## Compatibility ranges
+
+Each side declares the range of the other side that it works with. `revelctl` reads the ranges from the image labels and compares them with the versions that it deploys.
+
+| Image | Where the range is declared | Label |
+|---|---|---|
+| Backend | `pyproject.toml`, `[tool.revel] frontend` | `io.letsrevel.requires.frontend` |
+| Frontend | `package.json`, `revel.backend` | `io.letsrevel.requires.backend` |
+
+**The format.** A range has 1 to 4 comparators. Separate them with spaces. A comparator is an operator and a version: `>=`, `>`, `<=`, `<` or `==`, then `X.Y.Z`. Use digits only. Do not use `v` or a suffix. All comparators must hold. Example: `>=2.44.0 <3.0.0`.
+
+**The versions.** The backend version is the target backend. The frontend version is `--fe`. Without `--fe`, it is the `REVEL_FRONTEND_TAG` that `.env` has now. A suffix such as `-rc1` is ignored in the comparison.
+
+**The policy.** `deploy` and `rollback` run the check after the registry check and before the plan.
+
+- A declared range that the other version does not meet: `revelctl` stops with exit 2. The message names both versions and the range. `--force` goes on. The plan then says `Compat:   FORCED (...)`.
+- A label that is missing or that `revelctl` cannot parse: it prints a WARNING and goes on. The other side still decides.
+- No label on either side: it prints a WARNING and goes on.
+- An error from the registry: it prints a WARNING and goes on. The check never stops a deploy by itself.
+- The frontend version is unknown (`REVEL_FRONTEND_TAG` is `latest` or not set), or the target is the demo: the check is skipped.
+
+**The plan and the history.** The plan has one line: `Compat:   ok`, `Compat:   skipped (<reason>)` or `Compat:   FORCED (<reason>)`. The history line has `compat` with `ok`, `skipped` or `forced`, and `forced` with `true` or `false`.
 
 ## Backups
 
@@ -189,6 +214,6 @@ To remove dangling images by hand, see `docker image prune -f` in [MAINTENANCE.m
 ## Tests
 
 ```bash
-python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
+python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
 bash tests/test-deploy-tags.sh             # deploy-rollout.sh tag arguments and the post-deploy skip, with docker stubbed
 ```

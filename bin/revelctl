@@ -353,7 +353,7 @@ def cmd_backup(ctx: Ctx, args: argparse.Namespace) -> int:
 
 def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, keep: int,
                rollback: bool | str = False, reason: Optional[str] = None, previous: Optional[str] = None,
-               kind: str = "deploy") -> None:
+               kind: str = "deploy", compat: tuple = ("skipped", "not checked")) -> None:
     t = ctx.target
     print(f"Target:   {t.name} ({t.host}:{t.path})")
     print(f"Backend:  {tags.get('REVEL_TAG', '?')} -> {be} ({digests['be']})")
@@ -364,6 +364,7 @@ def print_plan(ctx: Ctx, be: str, fe: Optional[str], digests: dict, tags: dict, 
         print("Frontend: follows latest: the rollout ships a newer image if one was published")
     else:
         print(f"Frontend: stays on {cur_fe} (not changed)")
+    print(f"Compat:   {compat_line(*compat)}")
     if rollback is True and kind == "deploy":
         print("Rollback: target is older than the running backend; a backup runs first. "
               "'revelctl rollback' also checks restore-only releases and skips the post-deploy tasks.")
@@ -571,20 +572,44 @@ def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
         if not args.force:
             raise CtlError(f"{msg} Use --force to deploy anyway.", 2)
         print(f"WARNING: {msg} Going on because of --force.")
-    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, previous)
+    compat = check_compat(ctx, be, fe, tags, args.force, "deploy")
+    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, previous, compat=compat)
     if args.dry_run:
         print("Dry run: nothing changed.")
         return 0
     confirm(ctx, args.yes)
     record = new_record(ctx, "deploy", be, fe, digests, tags, before, rollback)
+    record.update(forced=bool(args.force), compat=compat[0])
     return run_deploy(ctx, args, record, before, (previous, reason))
 
 
 # ---------------------------------------------------------------- rollback
 
-def check_compat(ctx: Ctx, be: str, fe: Optional[str]) -> Optional[str]:
-    """Returns a reason when the BE and FE versions do not fit, else None."""
-    return None  # BE/FE compatibility check, infra#106
+def check_compat(ctx: Ctx, be: str, fe: Optional[str], tags: dict, force: bool, verb: str) -> tuple[str, Optional[str]]:
+    """BE/FE range check (infra#106). Returns (status, detail): "ok", "skipped" or "forced", and the reason
+    for the last two. A declared mismatch raises CtlError unless `force`. Anything else only warns."""
+    pin = tags.get("REVEL_FRONTEND_TAG") if ctx.target.supports_fe_pin else None
+    fe_ver = fe or (pin if rb.version_of(pin) is not None else None)
+    if fe_ver is None:
+        return "skipped", "frontend version unknown"
+    try:
+        labels = [ctx.registry.labels(repo, tag) for repo, tag in ((BE_REPO, be), (FE_REPO, fe_ver))]
+    except Exception as exc:  # any registry failure only warns: the check never blocks by itself
+        print(f"WARNING: compatibility not checked: cannot read the image labels ({exc}).")
+        return "skipped", "registry error"
+    status, lines = rb.compat_verdict(be, fe_ver, *labels)
+    if status == "mismatch":
+        text = " ".join(lines)
+        if not force:
+            raise CtlError(f"{text} Use --force to {verb} anyway.", 2)
+        print(f"WARNING: {text} Going on because of --force.")
+        return "forced", text
+    print("\n".join(lines))
+    return status, None if status == "ok" else "no usable range label"
+
+
+def compat_line(status: str, detail: Optional[str]) -> str:
+    return {"ok": "ok", "skipped": f"skipped ({detail})", "forced": f"FORCED ({detail})"}[status]
 
 
 def rollback_target(ctx: Ctx, args: argparse.Namespace, running: Optional[str]) -> tuple[str, Optional[str], str]:
@@ -664,12 +689,9 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
     digests = check_registry(ctx.registry, be, fe)
     probe_fe_pin(ctx, fe, "roll back the backend only with --be and without --fe")
     crossed = restore_only_gate(ctx, be, None if reason else running, args.force)
-    if (problem := check_compat(ctx, be, fe)) is not None:
-        if not args.force:
-            raise CtlError(f"{problem} Use --force to roll back anyway.", 2)
-        print(f"WARNING: {problem}")
+    compat = check_compat(ctx, be, fe, tags, args.force, "roll back")
     post_deploy = rb.post_deploy_mode(rollback, rollback is not False and probe_host_script(ctx, SKIP_PD_PROBE))
-    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, running, kind="rollback")
+    print_plan(ctx, be, fe, digests, tags, args.keep, rollback, reason, running, kind="rollback", compat=compat)
     print("\n".join(rb.plan_lines(source, crossed, post_deploy)))
     if args.dry_run:
         print("migration check: skipped in dry-run")
@@ -682,7 +704,7 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
     unknown = unknown_migrations(ctx, be)
     confirm(ctx, args.yes, "Roll back? [y/N] ")
     record = new_record(ctx, "rollback", be, fe, digests, tags, before, rollback)
-    record.update(forced=bool(args.force), unknown_migrations=unknown,
+    record.update(forced=bool(args.force), compat=compat[0], unknown_migrations=unknown,
                   post_deploy="run" if post_deploy in ("run", "cannot-skip") else "skipped",
                   restore_only=None if crossed is None else [rel for rel, _ in crossed])
     return run_deploy(ctx, args, record, before, (running, reason), pulled=True)
