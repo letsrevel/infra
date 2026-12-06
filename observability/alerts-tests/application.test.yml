@@ -26,7 +26,7 @@ tests:
               severity: warning
             exp_annotations:
               summary: "A post-deploy task failed"
-              description: "A post-deploy task is in the FAILED state. Run `docker compose exec web python manage.py post_deploy_status` to see which task failed. Read the `post_deploy_task_failed` line in the post-deploy container log and fix the cause. Then run `docker compose exec web python manage.py run_post_deploy`. See docs/adr/0021-post-deploy-tasks.md in revel-backend."
+              description: "A post-deploy task is in the FAILED state. Run `docker compose exec web python manage.py post_deploy_status` to see which task failed. The post-deploy container log is not collected, so find the cause from the task code. Fix it. Then run `docker compose exec web python manage.py run_post_deploy`. See docs/adr/0021-post-deploy-tasks.md in revel-backend."
       - eval_time: 40m
         alertname: PostDeployTaskFailed
         exp_alerts: []

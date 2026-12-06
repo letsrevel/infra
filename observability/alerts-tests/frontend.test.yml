@@ -368,7 +368,7 @@ tests:
               service: frontend
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
-              description: "Frontend 5xx error rate is 85.7% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+              description: "Frontend 5xx error rate is 85.7% (over 5m, or over 30m when the last 5m has fewer than 25 5xx). Heavy backend throttling (429) can mask a real 5xx spike: this alert is silent while the 429 rate is at least half of the 5xx rate."
 
   # Full outage at night: only probes (2 req/min), all 5xx. 10 x 5xx per 5m never reaches
   # the 5m floor, so the 30m branch must page. 25 errors take 12.5 minutes, plus `for: 5m`.
@@ -388,7 +388,7 @@ tests:
               service: frontend
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
-              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx). Heavy backend throttling (429) can mask a real 5xx spike: this alert is silent while the 429 rate is at least half of the 5xx rate."
 
   # A steady trickle of 5xx on a quiet instance: 1 x 503 per minute next to 2 req/min of 200s.
   # 30 x 5xx in 30m (above the floor), a share of 33%, and a 5xx in every 5m window. The 5m
@@ -583,7 +583,7 @@ tests:
               service: frontend
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
-              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx). Heavy backend throttling (429) can mask a real 5xx spike: this alert is silent while the 429 rate is at least half of the 5xx rate."
       - eval_time: 68m
         alertname: FrontendHighErrorRate
         exp_alerts: []
@@ -605,7 +605,7 @@ tests:
               service: frontend
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
-              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx). Heavy backend throttling (429) can mask a real 5xx spike: this alert is silent while the 429 rate is at least half of the 5xx rate."
       - eval_time: 60m
         alertname: FrontendHighErrorRate
         exp_alerts:
@@ -614,7 +614,7 @@ tests:
               service: frontend
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
-              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx). Heavy backend throttling (429) can mask a real 5xx spike: this alert is silent while the 429 rate is at least half of the 5xx rate."
       - eval_time: 110m
         alertname: FrontendHighErrorRate
         exp_alerts:
@@ -623,7 +623,7 @@ tests:
               service: frontend
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
-              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+              description: "Frontend 5xx error rate is 100.0% (over 5m, or over 30m when the last 5m has fewer than 25 5xx). Heavy backend throttling (429) can mask a real 5xx spike: this alert is silent while the 429 rate is at least half of the 5xx rate."
 
   # infra#115: one client floods the site. The backend answers 429 and the frontend
   # (old version) turns each 429 into a 503. 5xx at 10/min and 429 at 10/min next to 2 req/min
@@ -667,4 +667,4 @@ tests:
               service: frontend
             exp_annotations:
               summary: "High frontend HTTP 5xx error rate"
-              description: "Frontend 5xx error rate is 83.3% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+              description: "Frontend 5xx error rate is 83.3% (over 5m, or over 30m when the last 5m has fewer than 25 5xx). Heavy backend throttling (429) can mask a real 5xx spike: this alert is silent while the 429 rate is at least half of the 5xx rate."

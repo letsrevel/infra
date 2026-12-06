@@ -74,7 +74,7 @@ groups:
           service: frontend
         annotations:
           summary: "High frontend HTTP 5xx error rate"
-          description: "Frontend 5xx error rate is {{ $value | printf \"%.1f\" }}% (over 5m, or over 30m when the last 5m has fewer than 25 5xx)."
+          description: "Frontend 5xx error rate is {{ $value | printf \"%.1f\" }}% (over 5m, or over 30m when the last 5m has fewer than 25 5xx). Heavy backend throttling (429) can mask a real 5xx spike: this alert is silent while the 429 rate is at least half of the 5xx rate."
 
       # Unhandled SSR errors caught by the handleError hook
       - alert: FrontendSSRErrors
