@@ -4,8 +4,9 @@
 # Keep the event name in sync with the backend.
 #
 # The bot runs only with the `telegram` compose profile. The absence rule needs a heartbeat in
-# the last 7 days, so a deploy without the bot never fires it. After 7 days of downtime the
-# last heartbeat leaves the window and the alert resolves.
+# the last 7 days, so a deployment that never ran the bot stays silent. A deployment that stops
+# the bot on purpose alerts about 20 minutes after the last heartbeat. After 7 days the last
+# heartbeat leaves the window and the alert resolves.
 groups:
   - name: revel-telegram
     rules:
@@ -20,7 +21,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Telegram bot has sent no heartbeat for 15 minutes"
+          summary: "Telegram bot has sent no heartbeat for 15 minutes: check docker compose logs telegram"
           description: "The bot logs a heartbeat every 5 minutes. None arrived for 15 minutes: the container is stopped, hung, or cannot start. Run `docker compose ps telegram` and `docker compose logs --tail 100 telegram` on the server."
 
       # restart: always hides a crash loop. Each start logs one heartbeat at once, and a healthy
@@ -32,5 +33,5 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Telegram bot is restarting in a loop"
+          summary: "Telegram bot is restarting in a loop: check docker compose logs telegram"
           description: "The bot logged more than 6 heartbeats in 15 minutes. A healthy bot logs 3 or 4. The container restarts again and again. Run `docker compose logs --tail 200 telegram` on the server."

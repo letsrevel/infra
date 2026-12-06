@@ -24,8 +24,9 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              task_id: stripe.sync_webhooks
             exp_annotations:
-              summary: "A post-deploy task failed"
+              summary: "A post-deploy task failed: run post_deploy_status on web to see which"
               description: "A post-deploy task is in the FAILED state. Run `docker compose exec web python manage.py post_deploy_status` to see which task failed. The post-deploy container log is not collected, so find the cause from the task code. Fix it. Then run `docker compose exec web python manage.py run_post_deploy`. See docs/adr/0021-post-deploy-tasks.md in revel-backend."
       - eval_time: 40m
         alertname: PostDeployTaskFailed
@@ -43,3 +44,26 @@ tests:
       - eval_time: 12m
         alertname: PostDeployTaskFailed
         exp_alerts: []
+
+  # Each task has its own 10m hold. Task a fails 0m-6m and recovers. Task b fails from 6m.
+  # At 12m b has failed for 6m, so the alert must not fire. The old max() without a label
+  # kept one combined series above 0 from 0m, and it fired at 10m.
+  - interval: 1m
+    input_series:
+      - series: 'revel_post_deploy_tasks_failed{task_id="a"}'
+        values: '1x6 0x30'
+      - series: 'revel_post_deploy_tasks_failed{task_id="b"}'
+        values: '0x6 1x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PostDeployTaskFailed
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: PostDeployTaskFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              task_id: b
+            exp_annotations:
+              summary: "A post-deploy task failed: run post_deploy_status on web to see which"
+              description: "A post-deploy task is in the FAILED state. Run `docker compose exec web python manage.py post_deploy_status` to see which task failed. The post-deploy container log is not collected, so find the cause from the task code. Fix it. Then run `docker compose exec web python manage.py run_post_deploy`. See docs/adr/0021-post-deploy-tasks.md in revel-backend."

@@ -202,10 +202,10 @@ groups:
       # deploy retries the task and clears the gauge. `for: 10m` lets a retry in the same
       # deploy finish. If the web container is down, ServiceDown covers it.
       - alert: PostDeployTaskFailed
-        expr: max(revel_post_deploy_tasks_failed) > 0
+        expr: max by (task_id) (revel_post_deploy_tasks_failed) > 0
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "A post-deploy task failed"
+          summary: "A post-deploy task failed: run post_deploy_status on web to see which"
           description: "A post-deploy task is in the FAILED state. Run `docker compose exec web python manage.py post_deploy_status` to see which task failed. The post-deploy container log is not collected, so find the cause from the task code. Fix it. Then run `docker compose exec web python manage.py run_post_deploy`. See docs/adr/0021-post-deploy-tasks.md in revel-backend."
