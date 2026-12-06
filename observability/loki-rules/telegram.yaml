@@ -4,7 +4,8 @@
 # Keep the event name in sync with the backend.
 #
 # The bot runs only with the `telegram` compose profile. The absence rule needs a heartbeat in
-# the last 7 days, so a deploy without the bot never fires it.
+# the last 7 days, so a deploy without the bot never fires it. After 7 days of downtime the
+# last heartbeat leaves the window and the alert resolves.
 groups:
   - name: revel-telegram
     rules:
