@@ -1,0 +1,37 @@
+# Loki ruler rules for the Telegram bot (infra#114). The bot exports no metrics, so its
+# liveness is the `telegram_bot_heartbeat` INFO line (revel-backend telegram/bot.py): one at
+# start and one every 5 minutes. Alloy stores the structlog `event` as the line.
+# Keep the event name in sync with the backend.
+#
+# The bot runs only with the `telegram` compose profile. The absence rule needs a heartbeat in
+# the last 7 days, so a deployment that never ran the bot stays silent. A deployment that stops
+# the bot on purpose alerts about 20 minutes after the last heartbeat. After 7 days the last
+# heartbeat leaves the window and the alert resolves.
+groups:
+  - name: revel-telegram
+    rules:
+      # The bot logs no line when it hangs or stops. Absent for 15 minutes (3 missed beats).
+      # `and` with the 7d count keeps this silent on a deploy that does not run the bot.
+      - alert: TelegramBotNoHeartbeat
+        expr: |
+          absent_over_time({service_name="telegram"} |= "telegram_bot_heartbeat" [15m])
+          and on()
+          (sum(count_over_time({service_name="telegram"} |= "telegram_bot_heartbeat" [7d])) > 0)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Telegram bot has sent no heartbeat for 15 minutes: check docker compose logs telegram"
+          description: "The bot logs a heartbeat every 5 minutes. None arrived for 15 minutes: the container is stopped, hung, or cannot start. Run `docker compose ps telegram` and `docker compose logs --tail 100 telegram` on the server."
+
+      # restart: always hides a crash loop. Each start logs one heartbeat at once, and a healthy
+      # bot logs 3 or 4 in 15 minutes. More than 6 means restarts.
+      - alert: TelegramBotRestartLoop
+        expr: |
+          sum(count_over_time({service_name="telegram"} |= "telegram_bot_heartbeat" [15m])) > 6
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Telegram bot is restarting in a loop: check docker compose logs telegram"
+          description: "The bot logged more than 6 heartbeats in 15 minutes. A healthy bot logs 3 or 4. The container restarts again and again. Run `docker compose logs --tail 200 telegram` on the server."
