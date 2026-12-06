@@ -37,6 +37,9 @@ tests:
       - series: 'revel_post_deploy_tasks_failed{task_id="a"}'
         values: '0x2 1x5 0x20'
     alert_rule_test:
+      - eval_time: 7m
+        alertname: PostDeployTaskFailed
+        exp_alerts: []
       - eval_time: 12m
         alertname: PostDeployTaskFailed
         exp_alerts: []
