@@ -147,12 +147,11 @@ class DeployTests(base.Base):
         self.assertIn("Compat:   skipped (frontend version unknown)", self.out)
         self.assertEqual(reg.label_calls, [])
 
-    def test_demo_skipped(self):
-        reg = labels(BE_RANGE, None)
+    def test_demo_checks_the_pin_like_prod(self):
+        reg = labels(BE_RANGE, None, fe_tag="2.40.0")
         code, runner = self.go(["deploy", "--demo", "--be", "3.2.0", "--yes"], registry=reg)
-        self.assertEqual(code, 0, self.err)
-        self.assertIn("Compat:   skipped (frontend version unknown)", self.out)
-        self.assertEqual(self.history_record(runner)["compat"], "skipped")
+        self.assertEqual(code, 2)
+        self.assertIn("frontend 2.40.0 is outside", self.err)
 
     def test_registry_error_warns_and_deploys(self):
         reg = FakeRegistry(labels_error=urllib.error.URLError("boom"))
@@ -236,11 +235,11 @@ class RollbackTests(rbt.RB):
         self.assertEqual(code, 0, self.err)
         self.assertEqual(self.history_record(runner)["compat"], "ok")
 
-    def test_demo_skipped(self):
-        code, runner = self.go(["rollback", "--demo", "--yes"], fe=False)
+    def test_demo_checks_the_pair(self):
+        reg = FakeRegistry(labels={("revel", "3.1.0"): {BEL: ">=2.40.0"}})
+        code, runner = self.go(["rollback", "--demo", "--yes"], registry=reg)
         self.assertEqual(code, 0, self.err)
-        self.assertIn("Compat:   skipped (frontend version unknown)", self.out)
-        self.assertEqual(self.history_record(runner)["compat"], "skipped")
+        self.assertEqual(self.history_record(runner)["compat"], "ok")
 
 
 class CannedRegistry(rc.Registry):

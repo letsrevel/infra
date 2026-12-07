@@ -68,7 +68,7 @@ The exit code is the exit code of the rollout (130 after Ctrl-C).
 Without `--fe`, the frontend keeps the `REVEL_FRONTEND_TAG` that `.env` has now. When `.env` does not set it (or sets `latest`), the frontend follows `latest`: the rollout ships a newer frontend image if one was published, and the plan says so.
 
 The host needs the `deploy-rollout.sh` of this repository from infra#102 or later. With an older copy, `revelctl deploy --fe` stops before it changes anything and asks you to update the infra checkout on the host first.
-The demo uses its own `deploy-rollout.sh`, which cannot pin the frontend yet. `revelctl deploy --demo --fe ...` stops with a message. Deploy the demo backend without `--fe`.
+The demo uses its own `deploy-rollout.sh` (in the `personal` infra repo). It takes the frontend tag as a second argument and stores it as `REVEL_FRONTEND_TAG` in the demo `.env`, like production. `revelctl deploy --demo --fe ...` works once the demo host has that script version; otherwise the same host-script probe as on production stops it.
 
 ### `history`
 
@@ -105,7 +105,7 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 - It skips the post-deploy tasks (`REVEL_SKIP_POST_DEPLOY=1` for `deploy-rollout.sh`). The tasks of a newer release must not run against older code. An older `deploy-rollout.sh` on the host, and the demo copy, do not know this variable and run the tasks. `revelctl` checks the script on the host, and the plan then says `Post-deploy tasks: WILL RUN`. If `revelctl` cannot read the script (for example, the ssh connection fails), it stops.
 - It writes a history line with `kind` set to `rollback`.
 
-**The target.** With `--be`, the target is that version. Without `--be`, `revelctl` reads the last 1000 lines of `deploy-history.jsonl` on the host. It takes the newest line with `result` `ok` whose backend is older than the running backend. A rollback line in the history does not confuse this: after you roll back from Y to X, the next `revelctl rollback` goes to the deploy before X. On production, the frontend target is the `fe` of that line. If that deploy did not pin the frontend (`fe` is `null`), it is the `previous_fe` of that line: the pin that ran with that backend. If that pin was `latest` or not set, the frontend does not change. `--fe` overrides it. The demo cannot pin the frontend, so it never uses `--fe` or the frontend of the history. If no line fits, `revelctl` stops and asks for `--be`. If the running backend version is unknown (for example the `latest` tag), it also stops and asks for `--be`.
+**The target.** With `--be`, the target is that version. Without `--be`, `revelctl` reads the last 1000 lines of `deploy-history.jsonl` on the host. It takes the newest line with `result` `ok` whose backend is older than the running backend. A rollback line in the history does not confuse this: after you roll back from Y to X, the next `revelctl rollback` goes to the deploy before X. On production, the frontend target is the `fe` of that line. If that deploy did not pin the frontend (`fe` is `null`), it is the `previous_fe` of that line: the pin that ran with that backend. If that pin was `latest` or not set, the frontend does not change. `--fe` overrides it. The demo works the same way. If no line fits, `revelctl` stops and asks for `--be`. If the running backend version is unknown (for example the `latest` tag), it also stops and asks for `--be`.
 
 **The order.** The target must be older than the running backend. If it is not, `revelctl` stops and tells you to use `deploy`. If it cannot tell the order, it stops. `--force` goes on in both cases. If the target is not older, a forced rollback is a roll forward: it runs the post-deploy tasks, because a later deploy of the same tag sees no new image and runs no tasks. If the order is unknown, a forced rollback skips the tasks. The plan then tells you how to run them by hand if the target is newer.
 
@@ -142,7 +142,7 @@ Each side declares the range of the other side that it works with. `revelctl` re
 - No label on either side: it prints a WARNING and goes on.
 - An error while it reads the labels of one image: it prints a WARNING and goes on. The range on the other image still decides.
 - An error while it reads the labels of both images: it prints a WARNING and goes on. The earlier registry check still stops with exit 2 when the backend image or the `--fe` image is not found.
-- The frontend version is unknown (`REVEL_FRONTEND_TAG` is `latest` or not set), or the target is the demo: the check is skipped.
+- The frontend version is unknown (`REVEL_FRONTEND_TAG` is `latest` or not set): the check is skipped. The demo is checked like production.
 - Without `--fe`, the rollout uses the frontend pin in `.env`. If the result is `ok` or `FORCED` and the pin changes after the check, `revelctl` stops with exit 1 before the rollout.
 
 **The order.** The rollout always updates the backend first, then the frontend. The check covers the final pair only. It does not cover the short time in which the new backend runs with the old frontend.

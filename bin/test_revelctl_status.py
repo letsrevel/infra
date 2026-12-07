@@ -49,6 +49,13 @@ class StatusTests(Base):
         self.assertIn("REVEL_TAG=3.3.0", self.out)
         self.assertIn("REVEL_FRONTEND_TAG=2.5.0", self.out)
 
+    def test_demo_status_reads_the_fe_pin(self):
+        env = "REVEL_TAG=3.3.0\nREVEL_FRONTEND_TAG=2.5.0\n"
+        code, runner = self.go(["status", "--demo", "--no-migrations"], extra=[("grep -E", R(0, env))])
+        self.assertEqual(code, 0, self.err)
+        self.assertIn("REVEL_FRONTEND_TAG=2.5.0", self.out)
+        self.assertEqual(runner.find("grep -E")[0][:2], ["ssh", "personal"])
+
     def test_env_grep_no_match_is_fine(self):
         code, _ = self.go(["status", "--no-migrations"], extra=[("grep -E", R(1))])
         self.assertEqual(code, 0)
