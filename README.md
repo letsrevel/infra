@@ -162,7 +162,7 @@ Deploy production and the demo from your own machine with [`bin/revelctl`](DEPLO
 ```bash
 revelctl deploy --be 3.2.0 --fe 2.41.0 --dry-run   # show the plan, change nothing
 revelctl deploy --be 3.2.0 --fe 2.41.0             # deploy production
-revelctl deploy --demo --be 3.2.0                  # deploy the demo backend (the demo cannot pin --fe)
+revelctl deploy --demo --be 3.2.0                  # deploy the demo backend (add --fe to pin its frontend too)
 revelctl rollback --dry-run                        # show the plan to go back to the previous deploy
 revelctl rollback                                  # go back to the previous deploy (asks first, backs up first)
 revelctl status                                    # running versions and pending migrations

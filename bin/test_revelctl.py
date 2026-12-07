@@ -178,13 +178,16 @@ class PreflightTests(Base):
         self.assertEqual(runner.calls, [])
         self.assertIn("Tag not found", self.err)
 
-    def test_demo_with_fe_refused(self):
+    def test_demo_with_fe_passes_fe_as_second_arg(self):
         reg = FakeRegistry()
         code, runner = self.go(["deploy", "--demo", "--be", "3.2.0", "--fe", "2.41.0", "--yes"], registry=reg)
-        self.assertEqual(code, 2)
-        self.assertEqual(runner.calls, [])
-        self.assertEqual(reg.asked, [])
-        self.assertIn("cannot pin the frontend", self.err)
+        self.assertEqual(code, 0, self.err)
+        self.assertIn(("revel-frontend", "2.41.0"), reg.asked)
+        cmd = next(c for c in runner.remote() if "./deploy-rollout.sh deploy" in c)
+        self.assertIn("./deploy-rollout.sh deploy 3.2.0 2.41.0", cmd)
+        call = runner.find("./deploy-rollout.sh deploy")[0]
+        self.assertEqual(call[:2], ["ssh", "personal"])
+        self.assertTrue(call[2].startswith("cd infra/revel && "), call[2])
 
     def test_no_tty_without_yes_exit_2(self):
         code, runner = self.go(["deploy", "--be", "3.2.0"], tty=False)

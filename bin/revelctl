@@ -64,7 +64,7 @@ class Target:
 
 
 PROD = Target("prod", "revel", "infra", True)
-DEMO = Target("demo", "personal", "infra/revel", False)
+DEMO = Target("demo", "personal", "infra/revel", True)
 
 
 @dataclass
@@ -544,12 +544,6 @@ def run_deploy(ctx: Ctx, args: argparse.Namespace, record: dict, before: dict, p
     return rc
 
 
-def refuse_demo_fe(ctx: Ctx, fe: Optional[str], verb: str) -> None:
-    if fe and not ctx.target.supports_fe_pin:
-        raise CtlError("The demo deploy script cannot pin the frontend yet: it needs the same "
-                       f"deploy-rollout.sh change in the demo repo. {verb} the backend only.", 2)
-
-
 def probe_host_script(ctx: Ctx, cmd: str) -> bool:
     """grep -q on the host's deploy-rollout.sh. Exit 1 is no match; ssh or file errors raise."""
     if (res := rrun(ctx, cmd)).returncode in (0, 1):
@@ -566,7 +560,6 @@ def probe_fe_pin(ctx: Ctx, fe: Optional[str], backend_only: str) -> None:
 def cmd_deploy(ctx: Ctx, args: argparse.Namespace) -> int:
     be = parse_tag(args.be)
     fe = parse_tag(args.fe) if args.fe else None
-    refuse_demo_fe(ctx, fe, "Deploy")
     digests = check_registry(ctx.registry, be, fe)
     probe_fe_pin(ctx, fe, "deploy the backend only")
     tags = read_env_tags(ctx)
@@ -690,7 +683,6 @@ def unknown_migrations(ctx: Ctx, be: str) -> int | str:
 
 
 def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
-    refuse_demo_fe(ctx, args.fe, "Roll back")
     tags = read_env_tags(ctx)
     before = collect_services(ctx)
     running, reason = running_be(tags, before)

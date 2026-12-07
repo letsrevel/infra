@@ -208,20 +208,19 @@ class TargetTests(RB):
         code, runner = self.go(["rollback", "--yes", "--fe", "2.39.0"])
         self.assertEqual((code, self.history_record(runner)["fe"]), (0, "2.39.0"))
 
-    def test_demo_ignores_history_fe(self):
-        code, runner = self.go(["rollback", "--demo", "--yes"], fe=False)
+    def test_demo_carries_history_fe(self):
+        code, runner = self.go(["rollback", "--demo", "--yes"])
         self.assertEqual(code, 0, self.err)
         rec = self.history_record(runner)
-        self.assertEqual((rec["be"], rec["fe"], rec["target"]), ("3.1.0", None, "demo"))
-        self.assertIn("./deploy-rollout.sh deploy 3.1.0", " ".join(runner.remote()))
-        self.assertNotIn("2.40.0", [c for c in runner.remote() if c.startswith("REVEL_SKIP")][0])
+        self.assertEqual((rec["be"], rec["fe"], rec["target"]), ("3.1.0", "2.40.0", "demo"))
+        cmd = next(c for c in runner.remote() if "./deploy-rollout.sh deploy" in c)
+        self.assertIn("./deploy-rollout.sh deploy 3.1.0 2.40.0", cmd)
 
-    def test_fe_on_demo_refused_before_any_contact(self):
-        reg = FakeRegistry()
-        code, runner = self.go(["rollback", "--demo", "--fe", "2.40.0", "--yes"], registry=reg)
-        self.assertEqual(code, 2)
-        self.assertEqual((runner.calls, reg.asked), ([], []))
-        self.assertIn("cannot pin the frontend", self.err)
+    def test_demo_fe_flag_wins_over_history(self):
+        code, runner = self.go(["rollback", "--demo", "--yes", "--fe", "2.39.0"])
+        self.assertEqual(code, 0, self.err)
+        self.assertEqual(self.history_record(runner)["fe"], "2.39.0")
+        self.assertIn("./deploy-rollout.sh deploy 3.1.0 2.39.0", " ".join(runner.remote()))
 
     def test_be_flag_skips_history(self):
         code, runner = self.go(["rollback", "--be", "v3.0.0", "--yes"])
