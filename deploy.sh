@@ -142,10 +142,14 @@ case $COMMAND in
         echo -e "${GREEN}✓ Services started${NC}"
         echo ""
         echo "Access your services at:"
-        echo "  - Frontend: https://beta.letsrevel.io"
-        echo "  - API: https://beta-api.letsrevel.io"
-        echo "  - Flower: https://flower.letsrevel.io"
-        echo "  - Grafana: https://grafana.letsrevel.io"
+        # Same defaults as the Caddyfile; .env overrides them.
+        env_domain() { grep -E "^$1=" .env | tail -1 | cut -d= -f2- | tr -d "\"'" || true; }
+        FRONTEND_DOMAIN_SHOWN="$(env_domain FRONTEND_DOMAIN)"
+        API_DOMAIN_SHOWN="$(env_domain API_DOMAIN)"
+        GRAFANA_DOMAIN_SHOWN="$(env_domain GRAFANA_DOMAIN)"
+        echo "  - Frontend: https://${FRONTEND_DOMAIN_SHOWN:-letsrevel.io}"
+        echo "  - API: https://${API_DOMAIN_SHOWN:-api.letsrevel.io}"
+        echo "  - Grafana: https://${GRAFANA_DOMAIN_SHOWN:-grafana.letsrevel.io}"
         echo ""
         echo "To view logs, run: docker compose logs -f"
         ;;

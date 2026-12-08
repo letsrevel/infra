@@ -45,7 +45,7 @@ PUSHOVER_APP_TOKEN=your_app_token_from_step_2
 ### 4. Restart Alertmanager
 
 ```bash
-docker-compose restart alertmanager
+docker compose restart alertmanager
 ```
 
 ---
@@ -203,7 +203,7 @@ Create a new alert rule:
 Then reload Prometheus:
 
 ```bash
-docker-compose exec prometheus kill -HUP 1
+docker compose exec prometheus kill -HUP 1
 ```
 
 ### Inhibition Rules
@@ -244,6 +244,11 @@ Default credentials (change in `.env`):
    - Active alerts count
    - HTTP request rate
    - Response status distribution
+
+2. **Revel System Health Overview** (`revel-health-overview.json`)
+   - Services down, firing alerts, canary login age
+   - Backend and frontend request rate, 5xx percentage and p95 latency
+   - Request rate and latency percentiles
 
 More dashboards can be added to `observability/dashboards/` directory.
 
@@ -294,7 +299,7 @@ Settings:
 Check Alertmanager config is valid:
 
 ```bash
-docker-compose exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml
+docker compose exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml
 ```
 
 ### Test the rules
@@ -342,7 +347,7 @@ During maintenance windows:
 
 ```bash
 # Silence alerts for 2 hours
-docker-compose exec alertmanager amtool silence add alertname="HighCPUUsage" --duration=2h --comment="Planned maintenance"
+docker compose exec alertmanager amtool silence add alertname="HighCPUUsage" --duration=2h --comment="Planned maintenance"
 ```
 
 ---
@@ -353,7 +358,7 @@ docker-compose exec alertmanager amtool silence add alertname="HighCPUUsage" --d
 
 1. **Check Prometheus is evaluating rules**:
    ```bash
-   docker-compose logs prometheus | grep -i "rule evaluation"
+   docker compose logs prometheus | grep -i "rule evaluation"
    ```
 
 2. **Verify alert rules loaded**:
@@ -370,12 +375,12 @@ docker-compose exec alertmanager amtool silence add alertname="HighCPUUsage" --d
 
 1. **Check Alertmanager logs**:
    ```bash
-   docker-compose logs alertmanager | grep -i pushover
+   docker compose logs alertmanager | grep -i pushover
    ```
 
 2. **Verify environment variables**:
    ```bash
-   docker-compose exec alertmanager env | grep PUSHOVER
+   docker compose exec alertmanager env | grep PUSHOVER
    ```
 
 3. **Test Pushover credentials**:
@@ -408,7 +413,7 @@ route:
 
 1. **Check dashboard provisioning logs**:
    ```bash
-   docker-compose logs grafana | grep -i dashboard
+   docker compose logs grafana | grep -i dashboard
    ```
 
 2. **Verify JSON syntax**:
@@ -427,9 +432,9 @@ Test datasource connectivity:
 
 ```bash
 # From Grafana container
-docker-compose exec grafana curl http://prometheus:9090/-/healthy
-docker-compose exec grafana curl http://loki:3100/ready
-docker-compose exec grafana curl http://tempo:3200/ready
+docker compose exec grafana curl http://prometheus:9090/-/healthy
+docker compose exec grafana curl http://loki:3100/ready
+docker compose exec grafana curl http://tempo:3200/ready
 ```
 
 ---
