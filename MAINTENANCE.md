@@ -3,6 +3,8 @@
 This runbook covers one short window on the production server.
 Expected time: about 15 minutes. Expected outage: 3 to 5 minutes (the reboot).
 
+Status: the versions in the "To" column are already in `docker-compose.yml` at HEAD. The "From" column is history. Use the runbook as a template for the next window.
+
 The owner runs the steps on the server. Nobody else connects to the server.
 Run each command from `~/infra` on the server unless the step says otherwise.
 
@@ -54,7 +56,7 @@ Rollback: nothing has changed yet.
 ## 1. Backup
 
 ```bash
-./deploy.sh backup
+./deploy.sh backup   # on the server; `revelctl backup` is the off-host dump (see DEPLOY.md)
 ls -lh backup_*.sql | tail -1
 ```
 

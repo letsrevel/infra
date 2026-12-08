@@ -1,12 +1,14 @@
 # Gauntlet profile: infra
 
 ## About this codebase
-Docker Compose deployment of Revel (an event management and ticketing platform) on one Hetzner host. Caddy is the edge proxy (TLS, on-demand certificates for organization custom domains, security headers, Cloudflare trusted proxies). Behind it run the Django backend (web, celery_default, beat, telegram), the SvelteKit frontend, PostgreSQL through PgBouncer (transaction pool mode), Redis (one instance, split by logical DB index) and ClamAV. The observability stack is Prometheus, Alertmanager (Pushover), Grafana, Loki, Tempo and Alloy, plus a synthetic login canary. Lifecycle is shell: `setup.sh` (install wizard that writes `.env`), `deploy.sh`, `deploy-rollout.sh` (zero-downtime with docker-rollout) and `safe-reboot.sh`. `rotation/` is a Python secret-rotation tool. No money moves in this repo, but it holds the payment, OAuth, SMTP and signing secrets, and it alerts on Stripe money-correctness counters. The users are the operator only; there is no tenancy in this repo beyond the custom-domain routing.
+Docker Compose deployment of Revel (an event management and ticketing platform) on one Hetzner host. Caddy is the edge proxy (TLS, on-demand certificates for organization custom domains, security headers, Cloudflare trusted proxies). Behind it run the Django backend (web, celery_default, celery_webhooks, beat, post_deploy, telegram), the SvelteKit frontend, PostgreSQL through PgBouncer (transaction pool mode), Redis (one instance, split by logical DB index) and ClamAV. The observability stack is Prometheus, Alertmanager (Pushover), Grafana, Loki, Tempo and Alloy, plus a synthetic login canary. Production and demo deploys go through `bin/revelctl` (Python, runs on the operator's machine and calls the host scripts). Host lifecycle is shell: `setup.sh` (install wizard that writes `.env`), `deploy.sh`, `deploy-rollout.sh` (zero-downtime with docker-rollout) and `safe-reboot.sh`. `rotation/` is a Python secret-rotation tool. No money moves in this repo, but it holds the payment, OAuth, SMTP and signing secrets, and it alerts on Stripe money-correctness counters. The users are the operator only; there is no tenancy in this repo beyond the custom-domain routing.
 
 ## Gate
 1. `python3 -m unittest rotation/test_rotate.py` (CI: `.github/workflows/rotation.yml`)
 2. `python3 rotation/rotate.py check` (CI: manifest drift check)
-3. `shellcheck -x deploy-rollout.sh` (CI; needs `shellcheck` installed locally)
+3. `shellcheck -x deploy-rollout.sh tests/test-deploy-tags.sh` (CI; needs `shellcheck` installed locally)
+3a. `python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py` (CI: `.github/workflows/revelctl.yml`)
+3b. `bash tests/test-deploy-tags.sh` (CI: `.github/workflows/rotation.yml`)
 4. `bash -n <file>` on each changed `*.sh`
 5. If `docker-compose.yml` or `.env.example` changed: `docker compose --env-file .env.example config --quiet`
 

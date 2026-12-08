@@ -10,17 +10,10 @@ This directory contains pre-configured Grafana dashboards for monitoring the Rev
    - Resource utilization
    - Active alerts
 
-2. **application-metrics.json** - Detailed application performance
-   - HTTP request metrics
-   - Response time percentiles
-   - Error breakdown by status code
-   - Celery task metrics
-
-3. **infrastructure-metrics.json** - Infrastructure monitoring
-   - PostgreSQL metrics
-   - Redis performance
-   - Resource usage (CPU, memory, disk)
-   - Network I/O
+2. **revel-health-overview.json** - System health at a glance
+   - Services down, firing alerts, canary login age
+   - Backend and frontend request rate, 5xx percentage and p95 latency
+   - Request rate and latency percentiles, backend against frontend
 
 ## Creating Custom Dashboards
 

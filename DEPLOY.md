@@ -92,7 +92,7 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 | `compat` | `ok`, `skipped` or `forced`: the result of the compatibility check (see "Compatibility ranges"). `deploy` and `rollback` lines |
 | `forced` | `true` when `--force` was used. `deploy` and `rollback` lines |
 | `restore_only`, `unknown_migrations`, `post_deploy` | only on `rollback` lines. `restore_only`: the releases with a restore-only marker that the rollback crosses (`[]` for none, `null` when the check did not run). `unknown_migrations`: how many migrations or apps in the database the target image does not know (`unknown` when the check could not read them). `post_deploy`: `skipped` or `run` (a roll forward, or a host script that cannot skip the tasks) |
-| `result` | `ok`, `rollout failed (exit N)`, `interrupted` (Ctrl-C or a dropped `ssh` connection during the rollout), `aborted: backup failed`, `aborted: backend changed` (the running backend changed since the plan) or `aborted: recheck failed` (the second read of the running backend failed) |
+| `result` | `ok`, `rollout failed (exit N)`, `interrupted` (Ctrl-C or a dropped `ssh` connection during the rollout), `aborted: backup failed`, `aborted: backend changed` (the running backend changed since the plan), `aborted: frontend pin changed` (the `REVEL_FRONTEND_TAG` pin in `.env` changed since the compatibility check) or `aborted: recheck failed` (the second read of the running backend failed) |
 
 `revelctl history` prints the last lines as a table.
 

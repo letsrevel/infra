@@ -46,12 +46,14 @@ The application runs on a **Hetzner CCX33** instance (8 vCPU, 32GB RAM, 240GB di
 Services, networks, volumes, and resource limits are all defined in `docker-compose.yml` — read it for the current topology. Non-obvious points:
 
 - `alloy` (eBPF profiling collector) requires privileged mode.
-- `./media` bind mount is shared between `web`, `celery_default`, and `telegram`.
+- `./media` bind mount is shared between `web`, `celery_default`, `celery_webhooks`, `beat`, `post_deploy`, `telegram`, and `caddy`.
 - `./sentinel` holds LLM sentinel data.
 
 ## Common Commands
 
-Prefer `./deploy.sh` over raw compose for lifecycle operations: `./deploy.sh up` (start with validation), `./deploy.sh update` (pull + redeploy latest images), `./deploy.sh backup` (database backup).
+Deploy production and the demo with `bin/revelctl deploy --be <tag> [--fe <tag>]` (add `--demo` for the demo). It pins the versions, checks the backend/frontend compatibility ranges, takes a backup when one is needed, and records the deploy in the history. See `DEPLOY.md`. Use `revelctl rollback`, `status`, `history` and `backup` for the rest.
+
+`./deploy.sh` is the helper that runs on the host (`revelctl deploy` calls `deploy-rollout.sh`): `./deploy.sh up` (start with validation), `logs`, `ps`, `backup`. Do not use `./deploy.sh update` to ship a release: it has no backup gate, no compatibility check and no history, and it follows `latest` unless `REVEL_TAG` is pinned.
 
 ### Configuration Reloads
 
@@ -82,7 +84,7 @@ The `.env` file controls all configuration. Critical variables:
 - `redis-cli INFO keyspace` shows which indices are actually populated
 
 **Observability:**
-- `ENABLE_OBSERVABILITY=True` - Must be enabled for tracing
+- `FEATURE_OBSERVABILITY=True` - Must be enabled for tracing
 - `TRACING_SAMPLE_RATE=0.1` - 10% sampling to reduce overhead
 - `OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4318` - Tempo traces endpoint
 
@@ -114,10 +116,11 @@ Rule tests for Prometheus rules are in `observability/alerts-tests/`.
 ## Deployment Domains
 
 Configured in `Caddyfile`:
-- `beta.letsrevel.io` - Frontend (port 3000)
-- `beta-api.letsrevel.io` - API (port 8000), media files served from `/srv/revel_media`
-- `flower.letsrevel.io` - Celery monitoring (port 5555)
-- `grafana.letsrevel.io` - Grafana (port 3000)
+- `letsrevel.io` (`FRONTEND_DOMAIN`) - Frontend (port 3000)
+- `api.letsrevel.io` (`API_DOMAIN`) - API (port 8000), media files served from `/srv/revel_media`
+- `docs.letsrevel.io` - Documentation
+- `grafana.letsrevel.io` (`GRAFANA_DOMAIN`) - Grafana (port 3000)
+- A catch-all block serves organization custom domains
 
 **Important:** The `/metrics` endpoint is blocked on the API domain for security.
 
@@ -130,7 +133,7 @@ Tuning values live in `docker-compose.yml` and the config files under version co
 - Never expose PostgreSQL, Redis, or Prometheus ports externally
 - `/metrics` endpoint on API is blocked in Caddyfile
 - All services run within `revel_network` (isolated bridge network)
-- Flower protected by Google SSO (`GOOGLE_SSO_*` variables)
+- Django admin login uses Google SSO (`GOOGLE_SSO_*` variables)
 - Grafana requires admin credentials (`GRAFANA_ADMIN_*`)
 - ClamAV scans uploads before storage
 
@@ -175,9 +178,8 @@ When modifying infrastructure:
    - Auto-loaded within 30 seconds (watch `docker compose logs grafana`)
 
 4. **Updating application images:**
-   - Backend: `docker compose pull web celery_default beat flower telegram`
-   - Frontend: `docker compose pull frontend`
-   - Deploy: `docker compose up -d`
+   - Run `bin/revelctl deploy --be <tag> [--fe <tag>]` from your machine (add `--demo` for the demo).
+   - On the host, `revelctl` calls `./deploy-rollout.sh deploy <be> [<fe>]`.
 
 5. **Testing changes locally:**
    - Use `.env.example` as template
