@@ -394,7 +394,7 @@ services:
     # Pinned, and previously untagged entirely — every pull silently took
     # whatever `latest` pointed at, for the pooler every DB connection goes
     # through. Same reasoning as caddy above: bump deliberately.
-    image: edoburu/pgbouncer:v1.25.2-p0
+    image: edoburu/pgbouncer:v1.26.2-p0
     restart: always
     container_name: revel_pgbouncer
     logging:
