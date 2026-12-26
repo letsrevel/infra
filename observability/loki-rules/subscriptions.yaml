@@ -1,0 +1,112 @@
+# Loki ruler rules for subscription money incidents (infra#38). One event per incident
+# (revel-backend events/service/stripe_incidents.py, all logged at ERROR). Loki, not Prometheus:
+# part of the counters increment in Celery tasks, which Prometheus does not scrape.
+# The webhooks run in `web`, the nightly sweep and the reconcile in `celery_default`.
+# Keep the event names in sync with the backend.
+groups:
+  - name: revel-subscriptions
+    rules:
+      - alert: SubscriptionPaidWhileTerminal
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_paid_while_terminal$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Member paid an ended subscription: refund or relink it by hand"
+          description: "A Stripe invoice was paid for a cancelled or expired subscription. The member gets no membership and nothing fixes this automatically. In Grafana Explore, read the line metadata. Refund the payment in Stripe (payment_intent_id; if it is empty, find the payment by stripe_invoice_id) or give the member the membership again by hand."
+
+      - alert: SubscriptionCheckoutPaidButUnlinked
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_checkout_paid_but_unlinked$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Member paid at checkout but has no membership: link or refund it by hand"
+          description: "A completed subscription Checkout Session is still not linked to its local subscription after a day. The member paid and has no membership. The nightly sweep keeps the row and repeats this alert until you fix it. In Grafana Explore, read the line metadata. Link the Stripe subscription of the session (session_id) to the row (subscription_id), or refund the session in Stripe and cancel the Stripe subscription."
+
+      - alert: SubscriptionPaidWhileBlacklisted
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_paid_while_blacklisted$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Blacklisted user paid a subscription: refund it and cancel it in Stripe"
+          description: "The payment of a hard-blacklisted user settled. Revel grants no membership, so a refund is owed. In Grafana Explore, read the line metadata. Refund the payment in Stripe and check that the Stripe subscription (stripe_subscription_id) is cancelled."
+
+      - alert: SubscriptionCheckoutWhileTerminal
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_checkout_while_terminal$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Checkout paid on an ended subscription: refund it in Stripe"
+          description: "A Checkout Session completed for a cancelled or expired subscription. Revel tries to cancel the new Stripe subscription, but the first invoice is already paid. In Grafana Explore, read the line metadata. Refund the payment of the session (session_id) in Stripe and check that the Stripe subscription (stripe_subscription_id) is cancelled."
+
+      - alert: SubscriptionCheckoutWithoutRow
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_checkout_without_row$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Paid checkout matches no subscription: cancel and refund it in Stripe"
+          description: "A completed subscription Checkout Session matches no local subscription. The Stripe subscription continues to bill and Revel grants no membership. In Grafana Explore, read the line metadata. Find the session (session_id) in Stripe, cancel its subscription and refund the payment."
+
+      - alert: SubscriptionPaidWhilePaused
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_paid_while_paused$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Invoice paid on a paused subscription: resume the member or refund"
+          description: "An invoice settled while staff had paused the subscription. Revel records the payment and keeps the pause. Ask the organization to resume the member or to refund the payment. In Grafana Explore, read the line metadata (organization_id, subscription_id, stripe_invoice_id)."
+
+      - alert: SubscriptionPaymentIntentUnresolved
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_payment_intent_unresolved$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Membership payment has no PaymentIntent: repair the payment record"
+          description: "Revel recorded a membership payment without a PaymentIntent id. A later refund in Stripe cannot mark this payment as refunded. In Grafana Explore, read the line metadata. Find the PaymentIntent of the invoice (stripe_invoice_id) in Stripe and set it on the payment of the subscription (subscription_id)."

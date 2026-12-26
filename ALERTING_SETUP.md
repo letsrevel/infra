@@ -150,7 +150,7 @@ This reduces notification spam by bundling related alerts.
 - **FrontendDown** - The frontend metrics endpoint is down
 - **FrontendSSRErrors** - Unhandled SSR errors are elevated
 
-### Loki Alerts (`loki-rules/refunds.yaml`, `loki-rules/telegram.yaml`)
+### Loki Alerts (`loki-rules/refunds.yaml`, `loki-rules/subscriptions.yaml`, `loki-rules/telegram.yaml`)
 
 The Loki ruler evaluates these rules (tenant `fake`, mounted read-only at `/loki/rules-local/fake`).
 Each rule matches a backend structlog event name as the log line.
@@ -160,8 +160,15 @@ The Pushover warning and info messages show only the summary, so each Loki rule 
 - **RefundFailed** - An automatic refund failed or could not start
 - **RefundFailedAfterCreated** - A refund that Revel recorded failed later at Stripe
 - **AccountDeletionFailed** - An account deletion failed
+- **SubscriptionPaidWhileTerminal** - An invoice was paid for a cancelled or expired subscription
+- **SubscriptionCheckoutPaidButUnlinked** - A paid subscription checkout is not linked after a day. It repeats each night until fixed
+- **SubscriptionPaidWhileBlacklisted** - The payment of a hard-blacklisted user settled
 
 #### Warning
+- **SubscriptionCheckoutWhileTerminal** - A checkout completed for a cancelled or expired subscription
+- **SubscriptionCheckoutWithoutRow** - A paid subscription checkout matches no local subscription
+- **SubscriptionPaidWhilePaused** - An invoice was paid while the subscription was paused
+- **SubscriptionPaymentIntentUnresolved** - A membership payment was recorded without a PaymentIntent id
 - **TelegramBotNoHeartbeat** - No `telegram_bot_heartbeat` log line for 15 minutes (the bot logs one every 5 minutes). It stays silent when the bot logged no heartbeat in the last 7 days, for example a deploy without the `telegram` profile (infra#114)
 - **TelegramBotRestartLoop** - More than 6 heartbeats in 15 minutes. Each start logs one at once, so this means the container restarts again and again. The heartbeat shows that the event loop runs. It does not prove that polling works
 

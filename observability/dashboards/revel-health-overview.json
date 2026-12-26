@@ -820,7 +820,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(django_http_responses_total_by_status_total{status=~\"4..\"}[5m]))",
+          "expr": "sum(rate(django_http_responses_total_by_status_view_method_total{status=~\"4..\", view!=\"api:tls_ask\"}[5m]))",
           "legendFormat": "4xx",
           "editorMode": "code",
           "range": true
@@ -1223,7 +1223,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(django_http_responses_total_by_status_total{status=~\"4..\"}[5m]))",
+          "expr": "sum(rate(django_http_responses_total_by_status_view_method_total{status=~\"4..\", view!=\"api:tls_ask\"}[5m]))",
           "legendFormat": "backend 4xx",
           "editorMode": "code",
           "range": true
