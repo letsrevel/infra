@@ -64,8 +64,9 @@ docker compose exec prometheus kill -HUP 1
 # Reload Alertmanager configuration
 docker compose restart alertmanager
 
-# Reload Caddy configuration
-docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+# Reload Caddy configuration. Do not use a plain `caddy reload` after a `git pull`: the
+# container still has the old file, and the reload reports success (infra#79).
+./deploy-rollout.sh reload-caddy
 ```
 
 ## Environment Configuration

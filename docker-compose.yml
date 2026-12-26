@@ -16,6 +16,10 @@ services:
     # env_file so the Caddyfile's {$FRONTEND_DOMAIN}/{$API_DOMAIN}/... resolve.
     env_file:
       - .env
+    environment:
+      # See the note on REVEL_TAG in the web service (infra#99).
+      REVEL_TAG: ""
+      REVEL_FRONTEND_TAG: ""
     volumes:
       # Default ./Caddyfile is the Cloudflare-aware variant (what prod uses).
       # Self-hosters NOT behind Cloudflare set CADDYFILE_PATH=./Caddyfile.generic
@@ -58,6 +62,11 @@ services:
     env_file:
       - .env
     environment:
+      # A deploy writes both tags to .env, and env_file puts all of .env into the config
+      # hash. Empty values keep them out, so a release of one component does not mark every
+      # service as changed (infra#99). Nothing in a container reads them.
+      REVEL_TAG: ""
+      REVEL_FRONTEND_TAG: ""
       # Webhook deliveries go to their own queue, served by celery_webhooks. Every
       # service that enqueues or consumes backend tasks must carry the same value:
       # the producer picks the queue. Not in .env.example on purpose: without this
@@ -128,6 +137,9 @@ services:
     env_file:
       - .env
     environment:
+      # See the note on REVEL_TAG in the web service (infra#99).
+      REVEL_TAG: ""
+      REVEL_FRONTEND_TAG: ""
       WEBHOOKS_QUEUE: webhooks  # producer side, see web (infra#100)
     volumes:
       - ./media:/app/src/media
@@ -170,6 +182,9 @@ services:
     env_file:
       - .env
     environment:
+      # See the note on REVEL_TAG in the web service (infra#99).
+      REVEL_TAG: ""
+      REVEL_FRONTEND_TAG: ""
       WEBHOOKS_QUEUE: webhooks
     volumes:
       - ./media:/app/src/media
@@ -206,6 +221,9 @@ services:
     env_file:
       - .env
     environment:
+      # See the note on REVEL_TAG in the web service (infra#99).
+      REVEL_TAG: ""
+      REVEL_FRONTEND_TAG: ""
       WEBHOOKS_QUEUE: webhooks  # producer side, see web (infra#100)
     volumes:
       - ./media:/app/src/media
@@ -239,6 +257,9 @@ services:
     env_file:
       - .env
     environment:
+      # See the note on REVEL_TAG in the web service (infra#99).
+      REVEL_TAG: ""
+      REVEL_FRONTEND_TAG: ""
       WEBHOOKS_QUEUE: webhooks  # producer side, see web (infra#100)
     volumes:
       - ./media:/app/src/media
@@ -270,6 +291,9 @@ services:
     env_file:
       - .env
     environment:
+      # See the note on REVEL_TAG in the web service (infra#99).
+      REVEL_TAG: ""
+      REVEL_FRONTEND_TAG: ""
       WEBHOOKS_QUEUE: webhooks  # producer side, see web (infra#100)
     volumes:
       - ./media:/app/src/media
@@ -305,6 +329,9 @@ services:
     env_file:
       - .env
     environment:
+      # See the note on REVEL_TAG in the web service (infra#99).
+      - REVEL_TAG=
+      - REVEL_FRONTEND_TAG=
       # adapter-node: derive event.getClientAddress() from the header Caddy
       # sets on the frontend proxy (the real Cloudflare-resolved visitor IP).
       - ADDRESS_HEADER=x-real-ip

@@ -1,0 +1,230 @@
+#!/bin/bash
+# Local test for what a deploy replaces: mixed replicas (infra#85, #88), compose config
+# changes (infra#99), a replaced Caddyfile (infra#79) and the pinned docker-rollout.
+# Stubs docker, flock and curl. Changes nothing outside a temp dir.
+# Run from the repo root: bash tests/test-rollout-changes.sh
+# SRC=<other checkout> runs the same tests against other scripts.
+set -u
+SRC="${SRC:-$(cd "$(dirname "$0")/.." && pwd)}"
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+cp "$SRC"/*.sh "$T/"
+mkdir -p "$T/bin" "$T/state" "$T/home"
+
+# docker stub. state/<svc> holds one line per container: <id> <running|exited> <image id>
+# <ref> <config hash> [oneoff]. state/hashes is the output of `config --hash '*'`.
+cat >"$T/bin/docker" <<'S'
+#!/bin/bash
+echo "docker $*" >>"$STUB_LOG"
+D=$STUB_DIR/state
+case "$*" in
+"compose pull"*) touch "$STUB_DIR/pulled" ;;
+"compose version --short") cat "$D/version" ;;
+"compose config --services") cut -d' ' -f1 "$D/hashes" ;;
+"compose --profile * config --services") cut -d' ' -f1 "$D/hashes" ;;
+"compose config --hash *")
+    [ "${STUB_HASH_FAIL:-0}" = 1 ] && { echo "boom" >&2; exit 1; }
+    cat "$D/hashes" ;;
+"compose config"*) echo "SECRET=leak" ;;
+"compose ps -a -q "*) [ ! -f "$D/${*: -1}" ] || cut -d' ' -f1 "$D/${*: -1}" ;;
+"compose ps -q "*) [ ! -f "$D/${*: -1}" ] || awk '$2 == "running" { print $1 }' "$D/${*: -1}" ;;
+"image inspect"*)
+    case "$*" in *revel-frontend:*) f=fe ;; *) f=be ;; esac
+    if [ -f "$STUB_DIR/pulled" ]; then cat "$D/image-$f-new"; else echo old; fi ;;
+"inspect --format "*)
+    line=$(cat "$D"/[a-z]* 2>/dev/null | awk -v c="${*: -1}" '$1 == c && NF >= 4 { print; exit }')
+    read -r _ _ img ref hash oneoff <<<"$line"
+    [ "$hash" != "-" ] || hash=""
+    case "$3" in
+    *config-hash*) if [ "${oneoff:-}" = oneoff ]; then echo "True|$hash"; else echo "False|$hash"; fi ;;
+    *Config.Image*) echo "$ref" ;;
+    *.Image*) echo "$img" ;;
+    esac ;;
+"compose exec -T caddy cat "*)
+    [ "${STUB_CADDY_DOWN:-0}" = 1 ] && exit 1
+    cat "$STUB_DIR/caddy${*: -1}" 2>/dev/null || exit 1 ;;
+"compose cp "*)
+    [ "${STUB_CP_FAIL:-0}" = 1 ] && exit 1
+    dst=${*: -1}; cp "${*: -2:1}" "$STUB_DIR/caddy${dst#caddy:}" ;;
+"compose exec -T caddy mv "*) mv "$STUB_DIR/caddy$6" "$STUB_DIR/caddy$7" ;;
+"compose exec "*"caddy caddy reload"*)
+    [ "${STUB_RELOAD_FAIL:-0}" = 1 ] && exit 1
+    f=$(sed -E 's/.*--config ([^ ]+).*/\1/' <<<"$*")
+    cp "$STUB_DIR/caddy$f" "$STUB_DIR/served" ;;
+esac
+exit 0
+S
+printf '#!/bin/bash\nexit 0\n' >"$T/bin/flock"
+# curl stub: the download is $STUB_DIR/download.
+cat >"$T/bin/curl" <<'S'
+#!/bin/bash
+echo "curl $*" >>"$STUB_LOG"
+while [ $# -gt 0 ]; do [ "$1" = -o ] && cp "$STUB_DIR/download" "$2"; shift; done
+exit 0
+S
+chmod +x "$T"/bin/*
+export PATH="$T/bin:$PATH" STUB_DIR="$T" STUB_LOG="$T/docker.log" HOME="$T/home"
+unset REVEL_TAG REVEL_FRONTEND_TAG REVEL_SKIP_POST_DEPLOY CADDYFILE_PATH
+cd "$T" || exit 1
+
+fail=0
+check() { if [ "$2" = "$3" ]; then echo "ok   - $1"; else echo "FAIL - $1 (got '$2', want '$3')"; fail=1; fi; }
+has() { if grep -qF -- "$2" <<<"$OUT"; then echo "ok   - $1"; else echo "FAIL - $1 (no '$2' in the output)"; fail=1; fi; }
+hasnt() { if grep -qF -- "$2" <<<"$OUT"; then echo "FAIL - $1 ('$2' in the output)"; fail=1; else echo "ok   - $1"; fi; }
+BE=ghcr.io/letsrevel/revel FE=ghcr.io/letsrevel/revel-frontend
+# reset: everything runs the current images and config; the Caddyfile is in step.
+reset() {
+    rm -rf state caddy served pulled && mkdir -p state caddy/etc/caddy caddy/tmp && : >docker.log
+    printf 'REVEL_TAG=3.2.0\nREVEL_FRONTEND_TAG=2.41.0\n' >.env
+    echo 5.8.1 >state/version
+    echo old >state/image-be-new
+    echo old >state/image-fe-new
+    : >state/hashes
+    local s
+    for s in caddy web celery_default celery_webhooks beat post_deploy telegram frontend revel_postgres prometheus; do
+        echo "$s h-$s" >>state/hashes
+        case $s in frontend) ref=$FE:2.41.0 ;; caddy | revel_postgres | prometheus) ref=x:1 ;; *) ref=$BE:3.2.0 ;; esac
+        [ $s = post_deploy ] || echo "$s-1 running old $ref h-$s" >state/$s
+    done
+    echo v1 >Caddyfile && cp Caddyfile caddy/etc/caddy/Caddyfile
+}
+drift() { local s; for s in "$@"; do sed -i.bak "s/ h-$s\$/ h-before/; s/ h-$s / h-before /" "state/$s" && rm "state/$s.bak"; done; }
+# run <args>: sets OUT, RC and ROLLED (the replaced services, in order).
+run() {
+    : >docker.log && rm -f pulled
+    OUT=$(./deploy-rollout.sh "$@" 2>&1) && RC=0 || RC=$?
+    ROLLED=$(sed -nE 's/^docker rollout -t 120 //p; s/^docker compose up -d --no-deps --force-recreate //p' docker.log | tr '\n' ' ')
+}
+calls() { grep -cF -- "$1" docker.log; }
+ALL_BE="web celery_default celery_webhooks beat telegram "
+
+echo "# nothing changed"
+reset; run deploy
+check "none: exits 0" "$RC" 0
+check "none: nothing rolled" "$ROLLED" ""
+has "none: says so" "nothing to deploy"
+hasnt "none: no notice" "NOT APPLIED"
+hasnt "none: no warning" "WARNING"
+
+echo "# image changed"
+reset; echo new >state/image-be-new; run deploy
+check "backend image: all backend services, web first" "$ROLLED" "$ALL_BE"
+check "backend image: post-deploy tasks run" "$(calls 'compose run --rm --no-deps post_deploy')" 2
+reset; echo new >state/image-fe-new; run deploy
+check "frontend image: only frontend" "$ROLLED" "frontend "
+
+echo "# config changed (infra#99)"
+reset; drift web; run deploy
+check "config: exits 0" "$RC" 0
+check "config: only web, zero downtime" "$(calls 'docker rollout -t 120 web')/$ROLLED" "1/web "
+check "config: no post-deploy tasks" "$(calls 'post_deploy')" 0
+reset; drift beat frontend celery_default; run deploy
+check "config: order kept, frontend last" "$ROLLED" "celery_default beat frontend "
+check "config: beat recreated, not rolled" "$(calls 'rollout -t 120 beat')" 0
+reset; echo "web-2 running old $BE:3.2.0 h-before" >>state/web; run deploy
+check "config: one old replica of two is enough" "$ROLLED" "web "
+reset; echo "web-9 running old $BE:3.2.0 h-run oneoff" >>state/web; run deploy
+check "config: a one-off container does not count" "$ROLLED" ""
+
+echo "# image and config changed"
+reset; drift web frontend; echo new >state/image-be-new; run deploy
+check "both: backend, then frontend, once each" "$ROLLED" "${ALL_BE}frontend "
+reset; drift beat frontend; echo new >state/image-be-new
+REVEL_SKIP_POST_DEPLOY=1 run deploy 3.1.0
+check "rollback: exits 0" "$RC" 0
+check "rollback: same order" "$ROLLED" "${ALL_BE}frontend "
+check "rollback: no post-deploy tasks" "$(calls 'post_deploy')" 0
+check "rollback: tag saved" "$(grep -c '^REVEL_TAG=3.1.0$' .env)" 1
+
+echo "# config of a service that a deploy never recreates"
+reset; drift revel_postgres caddy prometheus; run deploy
+check "others: nothing replaced" "$ROLLED" ""
+check "others: no up at all" "$(calls 'compose up')" 0
+for s in revel_postgres caddy prometheus; do has "others: $s command" "docker compose up -d --no-deps $s"; done
+reset; drift caddy web; run deploy
+has "others: also named after a rollout" "docker compose up -d --no-deps caddy"
+
+echo "# the config check cannot run"
+reset; drift web; echo new >state/image-be-new; STUB_HASH_FAIL=1 run deploy
+check "hash fails: deploy goes on" "$RC/$ROLLED" "0/$ALL_BE"
+has "hash fails: warns" "config --hash' failed"
+reset; drift web; STUB_HASH_FAIL=1 run deploy
+check "hash fails, no new image: nothing rolled" "$RC/$ROLLED" "0/"
+for v in 2.38.2-desktop.1 v5.4.0 junk; do
+    reset; drift web beat frontend caddy; echo "$v" >state/version; run deploy
+    check "Compose $v: nothing rolled" "$RC/$ROLLED" "0/"
+    check "Compose $v: one warning" "$(grep -c WARNING <<<"$OUT")" 1
+    has "Compose $v: manual command" "./deploy-rollout.sh roll <service>"
+done
+reset; drift web; echo v5.5.0 >state/version; run deploy
+check "Compose v5.5.0: checked" "$ROLLED" "web "
+reset; sed -i.bak 's/ h-web$/ -/' state/web; rm state/web.bak; run deploy
+check "label missing: not rolled" "$RC/$ROLLED" "0/"
+has "label missing: warns" "cannot read the config hash of a web container"
+check "no plain 'compose config' (it prints .env)" "$(grep -cE 'compose config *$' docker.log)" 0
+
+echo "# mixed replicas (infra#85)"
+for s in web celery_default celery_webhooks frontend; do
+    reset; echo new >state/image-be-new; before=$(cat .env)
+    echo "$s-2 exited old x:1 h-$s" >>state/$s; run deploy 3.3.0 2.42.0
+    check "mixed $s: refused" "$([ "$RC" != 0 ] && echo refused)" refused
+    has "mixed $s: says how to recover" "$s has running and stopped replicas: deploy would"
+    check "mixed $s: no pull, nothing rolled" "$(calls 'compose pull')/$ROLLED" "0/"
+    check "mixed $s: .env unchanged" "$(cat .env)" "$before"
+done
+reset; sed -i.bak 's/running/exited/' state/web; rm state/web.bak; echo new >state/image-be-new; run deploy
+check "all replicas stopped: not refused" "$RC/$ROLLED" "0/$ALL_BE"
+reset; echo "web-2 exited old $BE:3.2.0 h-web" >>state/web; run roll web
+check "roll: still refused" "$RC/$ROLLED" "1/"
+has "roll: message names roll" "re-run roll"
+
+echo "# Caddyfile (infra#79)"
+reset; run reload-caddy
+check "in step: reload from the mount" "$RC/$(calls 'reload --config /etc/caddy/Caddyfile')/$(calls 'compose cp')" "0/1/0"
+reset; echo v2 >Caddyfile; run deploy
+has "stale: deploy names it" "reload-caddy"
+check "stale: deploy does not reload" "$(calls 'caddy reload')" 0
+run reload-caddy
+check "stale: the new file is served" "$RC/$(cat served)" "0/v2"
+run deploy
+hasnt "stale: no notice after the reload" "NOT APPLIED"
+echo v3 >Caddyfile; run reload-caddy
+check "stale again: the newest file is served" "$RC/$(cat served)" "0/v3"
+reset; echo v2 >Caddyfile
+for f in STUB_RELOAD_FAIL STUB_CP_FAIL STUB_CADDY_DOWN; do
+    export $f=1; run reload-caddy; unset $f
+    check "$f: no false success" "$([ "$RC" != 0 ] && echo failed)/$(cat served 2>/dev/null)" "failed/"
+    hasnt "$f: does not report a reload" "Caddy reloaded"
+done
+run deploy
+has "after a failed reload the notice stays" "NOT APPLIED: the Caddyfile changed"
+reset; STUB_CADDY_DOWN=1 run deploy
+check "caddy down: deploy not blocked" "$RC" 0
+has "caddy down: deploy warns" "cannot compare the Caddyfile"
+reset; echo generic >Caddyfile.generic; echo 'CADDYFILE_PATH=./Caddyfile.generic' >>.env; run reload-caddy
+check "CADDYFILE_PATH from .env" "$RC/$(cat served)" "0/generic"
+# deploy.sh update: the same helper, and a failure still fails the update.
+reset; printf 'DB_NAME=a\nDB_USER=b\nDB_PASSWORD=c\n' >>.env; echo v2 >Caddyfile
+OUT=$(./deploy.sh update 2>&1) && RC=0 || RC=$?
+check "deploy.sh update: the new file is served" "$RC/$(cat served)" "0/v2"
+OUT=$(STUB_RELOAD_FAIL=1 ./deploy.sh update 2>&1) && RC=0 || RC=$?
+check "deploy.sh update: reload failure fails" "$RC" 1
+
+echo "# pinned docker-rollout (infra#88)"
+P=$HOME/.docker/cli-plugins/docker-rollout
+reset; echo evil >download; run install
+check "wrong checksum: fails, installs nothing" "$([ "$RC" != 0 ] && echo failed)/$(ls -A "$(dirname "$P")")" "failed/"
+check "URL is a commit" "$(grep -cE 'docker-rollout/[0-9a-f]{40}/docker-rollout' docker.log)" 1
+SUM=$(sha256sum download | cut -d' ' -f1)
+sed -i.bak "s/^ROLLOUT_SHA256=.*/ROLLOUT_SHA256=\"$SUM\"/" deploy-rollout.sh
+mkdir -p "$(dirname "$P")"; echo other >"$P"; run install
+check "another version is replaced" "$RC/$(cat "$P")/$([ -x "$P" ] && echo x)" "0/evil/x"
+run install
+check "pinned version: no download" "$RC/$(calls curl)" "0/0"
+
+if [ $fail = 0 ]; then
+    echo "ALL PASSED"
+else
+    echo "SOME FAILED"
+    exit 1
+fi

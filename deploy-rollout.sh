@@ -15,19 +15,101 @@ source "./notify-discord.sh"
 # Image-change detection (IMAGE_BACKEND/IMAGE_FRONTEND, image_id).
 # shellcheck source=image-diff.sh
 source "./image-diff.sh"
+# Compose-config change detection (load_config_hashes, config_changed).
+# shellcheck source=config-diff.sh
+source "./config-diff.sh"
+# Caddy reload that sees a replaced Caddyfile (reload_caddy, caddyfile_state).
+# shellcheck source=caddy-reload.sh
+source "./caddy-reload.sh"
 
-# Install docker-rollout if not present
+# The docker-rollout plugin is pinned: this commit (v0.14 plus a 3 s settle time) and its
+# checksum. Read the plugin source again before a bump, see mixed_replicas (infra#88).
+ROLLOUT_COMMIT="f71cfaf1f0216576f615c814318a9dfc950bd9c8"
+ROLLOUT_SHA256="d6afe855b40fbc9fdb6ae182fd9fa414d96e0bc0717ff2598eabea1d5fb8d8f8"
+
+# Services that can run two replicas side by side: `docker rollout`, zero downtime.
+# beat and telegram cannot, so they are recreated.
+ROLLING_SERVICES=(web celery_default celery_webhooks frontend)
+BACKEND_SERVICES=(web celery_default celery_webhooks beat telegram)
+
+# rollout_sha256 <file>: the checksum, or nothing when the file is missing.
+rollout_sha256() {
+    [ -f "$1" ] || return 0
+    sha256sum "$1" | cut -d' ' -f1
+}
+
+# Install the pinned docker-rollout. Another version that is already there is replaced.
 install_rollout() {
-    if [ -f ~/.docker/cli-plugins/docker-rollout ]; then
+    local dir=~/.docker/cli-plugins tmp
+    if [ "$(rollout_sha256 "$dir/docker-rollout")" = "$ROLLOUT_SHA256" ]; then
         echo -e "${GREEN}docker-rollout already installed${NC}"
-    else
-        echo -e "${YELLOW}Installing docker-rollout...${NC}"
-        mkdir -p ~/.docker/cli-plugins
-        curl -fsSL https://raw.githubusercontent.com/wowu/docker-rollout/master/docker-rollout \
-            -o ~/.docker/cli-plugins/docker-rollout
-        chmod +x ~/.docker/cli-plugins/docker-rollout
-        echo -e "${GREEN}docker-rollout installed${NC}"
+        return 0
     fi
+    echo -e "${YELLOW}Installing docker-rollout (${ROLLOUT_COMMIT})...${NC}"
+    mkdir -p "$dir"
+    tmp=$(mktemp "$dir/.docker-rollout.XXXXXX")
+    if ! curl -fsSL "https://raw.githubusercontent.com/wowu/docker-rollout/${ROLLOUT_COMMIT}/docker-rollout" -o "$tmp"; then
+        rm -f "$tmp"
+        echo -e "${RED}Cannot download docker-rollout. Nothing was installed.${NC}" >&2
+        return 1
+    fi
+    if [ "$(rollout_sha256 "$tmp")" != "$ROLLOUT_SHA256" ]; then
+        rm -f "$tmp"
+        echo -e "${RED}The docker-rollout download has the wrong checksum. Nothing was installed.${NC}" >&2
+        return 1
+    fi
+    chmod 755 "$tmp"
+    mv "$tmp" "$dir/docker-rollout"
+    echo -e "${GREEN}docker-rollout installed${NC}"
+}
+
+# mixed_replicas <service> <deploy|roll>
+# Succeeds, with a message, when the service has running and stopped replicas together, or
+# when `ps` fails: the caller must then stop.
+# Confirmed in the source of docker-rollout v0.14 and in a real run (infra#88): when any
+# replica is stopped, it removes only the stopped ones, runs `up --no-recreate` and exits 0.
+# The running replicas keep the old image and the old .env, and the rollout looks successful.
+mixed_replicas() {
+    local svc=$1 verb=$2 all running
+    if ! all=$(docker compose ps -a -q "$svc") || ! running=$(docker compose ps -q "$svc"); then
+        echo -e "${RED}docker compose ps failed for $svc${NC}" >&2
+        return 0
+    fi
+    [ -n "$running" ] && [ "$(wc -w <<<"$running")" -ne "$(wc -w <<<"$all")" ] || return 1
+    echo -e "${RED}$svc has running and stopped replicas: $verb would leave a running replica on the old image or the old .env. Remove the stopped container ('docker compose ps -a', then 'docker rm <id>') and re-run $verb.${NC}" >&2
+}
+
+# is_rolling <service>: succeeds for a service that `docker rollout` replaces.
+is_rolling() {
+    case " ${ROLLING_SERVICES[*]} " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+# replace_service <service>: replace its containers, with zero downtime where possible.
+replace_service() {
+    if is_rolling "$1"; then
+        echo -e "${YELLOW}Rolling out $1...${NC}"
+        docker rollout -t 120 "$1"
+    else
+        echo -e "${YELLOW}Recreating $1...${NC}"
+        docker compose up -d --no-deps --force-recreate "$1"
+    fi
+}
+
+# report_not_applied: name the config changes that a deploy never applies by itself: the
+# database, the proxy and the observability services, and a replaced Caddyfile.
+report_not_applied() {
+    local svc
+    while read -r svc _; do
+        case " ${BACKEND_SERVICES[*]} frontend post_deploy " in *" $svc "*) continue ;; esac
+        if [ -n "$svc" ] && config_changed "$svc"; then
+            echo -e "${YELLOW}NOT APPLIED: the config of $svc changed. A deploy does not recreate it. In a maintenance window: docker compose up -d --no-deps $svc${NC}"
+        fi
+    done <<<"$CONFIG_HASHES"
+    case "$(caddyfile_state)" in
+        stale) echo -e "${YELLOW}NOT APPLIED: the Caddyfile changed. To reload it with no downtime: $0 reload-caddy${NC}" ;;
+        unknown) echo -e "${YELLOW}WARNING: cannot compare the Caddyfile with the caddy container: it is not checked.${NC}" ;;
+    esac
 }
 
 # component_behind <image_ref> <service...>
@@ -74,7 +156,7 @@ migrate() {
     docker compose restart alloy
 
     echo -e "${YELLOW}Reloading Caddy config...${NC}"
-    docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+    reload_caddy
 
     echo -e "${GREEN}Migration complete!${NC}"
     echo -e "Future deploys will be zero-downtime using: ${YELLOW}$0 deploy${NC}"
@@ -99,6 +181,12 @@ deploy() {
         use_frontend_tag "$fe_tag" || return 1
     fi
     check_images || return 1
+    # Before the pull and before any write to .env: a refusal changes nothing (infra#85).
+    local svc mixed=0
+    for svc in "${ROLLING_SERVICES[@]}"; do
+        ! mixed_replicas "$svc" deploy || mixed=1
+    done
+    [ "$mixed" -eq 0 ] || return 1
     echo -e "${YELLOW}Backend image: ${IMAGE_BACKEND}${NC}"
     [ -z "$fe_tag" ] || echo -e "${YELLOW}Frontend image: ${IMAGE_FRONTEND}${NC}"
     [ -n "$tag" ] || pin_notice
@@ -130,32 +218,40 @@ deploy() {
     [ "$old_frontend" != "$new_frontend" ] && frontend_changed=1
     # A container that still runs an older image than the local tag is also rolled
     # (an earlier deploy or a manual pull moved the tag but did not finish).
-    component_behind "$IMAGE_BACKEND" web celery_default celery_webhooks beat telegram && backend_changed=1
+    component_behind "$IMAGE_BACKEND" "${BACKEND_SERVICES[@]}" && backend_changed=1
     component_behind "$IMAGE_FRONTEND" frontend && frontend_changed=1
 
-    if [ "$backend_changed" -eq 0 ] && [ "$frontend_changed" -eq 0 ]; then
+    # A moved image rolls every service of that image. Without one, a service whose compose
+    # config changed is rolled alone (infra#99). Web first, frontend last, in both cases.
+    local to_roll=()
+    load_config_hashes
+    for svc in "${BACKEND_SERVICES[@]}"; do
+        if [ "$backend_changed" -eq 1 ]; then
+            to_roll+=("$svc")
+        elif config_changed "$svc"; then
+            echo -e "${YELLOW}The config of $svc changed.${NC}"
+            to_roll+=("$svc")
+        fi
+    done
+
+    local roll_frontend=$frontend_changed
+    if [ "$frontend_changed" -eq 0 ] && config_changed frontend; then
+        echo -e "${YELLOW}The config of frontend changed.${NC}"
+        roll_frontend=1
+    fi
+
+    if [ "${#to_roll[@]}" -eq 0 ] && [ "$roll_frontend" -eq 0 ]; then
         echo -e "${GREEN}No new images — nothing to deploy.${NC}"
+        report_not_applied
         return 0
     fi
 
-    # Backend image backs web, celery_default, celery_webhooks, beat and telegram — gate them all
-    # on the single backend-image check.
+    [ "$backend_changed" -eq 1 ] || echo -e "${GREEN}Backend image unchanged.${NC}"
+    for svc in ${to_roll[@]+"${to_roll[@]}"}; do
+        replace_service "$svc"
+    done
+
     if [ "$backend_changed" -eq 1 ]; then
-        echo -e "${YELLOW}Rolling out web...${NC}"
-        docker rollout -t 120 web
-
-        echo -e "${YELLOW}Rolling out celery_default...${NC}"
-        docker rollout -t 120 celery_default
-
-        echo -e "${YELLOW}Rolling out celery_webhooks...${NC}"
-        docker rollout -t 120 celery_webhooks
-
-        echo -e "${YELLOW}Restarting beat (cannot run two instances)...${NC}"
-        docker compose up -d --no-deps --force-recreate beat
-
-        echo -e "${YELLOW}Restarting telegram (cannot run two instances)...${NC}"
-        docker compose up -d --no-deps --force-recreate telegram
-
         # Post-deploy tasks (revel-backend#1510). web is healthy at this point, so its
         # entrypoint has run `migrate`. Run in the foreground so the per-task lines show
         # in this output. --no-deps: do not touch web again. A failure here does not
@@ -174,22 +270,20 @@ deploy() {
                 echo -e "${RED}WARNING: post-deploy tasks need attention (see the status above).${NC}"
             fi
         fi
-    else
-        echo -e "${GREEN}Backend image unchanged — skipping web/celery_default/celery_webhooks/beat/telegram.${NC}"
     fi
 
-    if [ "$frontend_changed" -eq 1 ]; then
-        echo -e "${YELLOW}Rolling out frontend...${NC}"
-        docker rollout -t 120 frontend
+    if [ "$roll_frontend" -eq 1 ]; then
+        replace_service frontend
     else
-        echo -e "${GREEN}Frontend image unchanged — skipping frontend.${NC}"
+        echo -e "${GREEN}Frontend unchanged — skipping frontend.${NC}"
     fi
 
     echo -e "${GREEN}Deploy complete!${NC}"
+    report_not_applied
 
     # Announce the live versions on Discord (no-op without webhook URLs). This
     # script doesn't load .env, so pull the webhook vars from it explicitly.
-    # Only announce components that were actually rolled out.
+    # Only announce a component whose image moved: a config change is not a release.
     _load_discord_env
     if [ "$backend_changed" -eq 1 ]; then
         notify_deploy "${DISCORD_BACKEND_WEBHOOK_URL:-}" "🚀" "Backend" "$(get_backend_version)" 5763719
@@ -232,21 +326,13 @@ roll() {
 
     # A local tag that moved since the containers were created (a `deploy` that pulled and then stopped before
     # its migrate/roll) would ship new code without its migrations: refuse and let `deploy` finish first.
-    local cid cids running ref want_ref stale=0
+    local cid cids ref want_ref stale=0
     for svc in "${svcs[@]}"; do
         grep -Fqx -- "$svc" <<<"$active" || continue
         cids=$(docker compose ps -a -q "$svc") || { echo -e "${RED}docker compose ps failed for $svc${NC}" >&2; return 1; }
-        # docker-rollout replaces the stopped replica of a mixed set and leaves the running one on its old
-        # environment, so a rotation would look rolled while a replica still holds the old values.
-        case "$svc" in
-            web | celery_default | celery_webhooks | frontend)
-                running=$(docker compose ps -q "$svc") || { echo -e "${RED}docker compose ps failed for $svc${NC}" >&2; return 1; }
-                if [ -n "$running" ] && [ "$(wc -w <<<"$running")" -ne "$(wc -w <<<"$cids")" ]; then
-                    echo -e "${RED}$svc has running and stopped replicas: roll would leave a running replica on the old .env. Remove the stopped container ('docker compose ps -a', then 'docker rm <id>') and re-run roll.${NC}" >&2
-                    stale=1
-                fi
-                ;;
-        esac
+        if is_rolling "$svc" && mixed_replicas "$svc" roll; then
+            stale=1
+        fi
         for cid in $cids; do
             ref=$(docker inspect --format '{{.Config.Image}}' "$cid") || {
                 echo -e "${RED}$svc: container changed during the check; re-run roll.${NC}" >&2
@@ -277,32 +363,24 @@ roll() {
             echo -e "${YELLOW}Skipping $svc (defined, but not in the active compose profiles).${NC}"
             continue
         fi
-        case "$svc" in
-            web | celery_default | celery_webhooks | frontend)
-                echo -e "${YELLOW}Rolling out $svc...${NC}"
-                docker rollout -t 120 "$svc"
-                ;;
-            *)
-                echo -e "${YELLOW}Recreating $svc...${NC}"
-                docker compose up -d --no-deps --force-recreate "$svc"
-                ;;
-        esac
+        replace_service "$svc"
     done
     echo -e "${GREEN}Roll complete!${NC}"
 }
 
 # Show usage
 usage() {
-    echo "Usage: $0 {install|migrate|deploy [tag [frontend_tag]]|roll [service...]}"
+    echo "Usage: $0 {install|migrate|deploy [tag [frontend_tag]]|roll [service...]|reload-caddy}"
     echo ""
     echo "Commands:"
-    echo "  install  - Install docker-rollout plugin"
+    echo "  install  - Install the pinned docker-rollout plugin (replaces another version)"
     echo "  migrate  - One-time migration (causes downtime, run once after config update)"
     echo "  deploy   - Zero-downtime deployment (use for all future deploys)."
     echo "             Optional tag pins the backend image, e.g. '$0 deploy 3.2.0'."
     echo "             The tag is saved in .env as REVEL_TAG; '$0 deploy latest' follows latest again."
     echo "             A second tag pins the frontend too (REVEL_FRONTEND_TAG), e.g. '$0 deploy 3.2.0 2.41.0'."
     echo "  roll     - Roll services onto the current .env, no pull, no migrate (secret rotation)"
+    echo "  reload-caddy - Reload Caddy from the Caddyfile on the host, also after a git pull"
     echo ""
     echo "First time setup:"
     echo "  1. $0 install"
@@ -326,6 +404,10 @@ case "${1:-}" in
     roll)
         shift
         roll "$@"
+        ;;
+    reload-caddy)
+        reload_caddy
+        echo -e "${GREEN}Caddy reloaded.${NC}"
         ;;
     *)
         usage

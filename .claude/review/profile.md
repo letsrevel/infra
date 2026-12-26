@@ -6,9 +6,9 @@ Docker Compose deployment of Revel (an event management and ticketing platform) 
 ## Gate
 1. `python3 -m unittest rotation/test_rotate.py` (CI: `.github/workflows/rotation.yml`)
 2. `python3 rotation/rotate.py check` (CI: manifest drift check)
-3. `shellcheck -x deploy-rollout.sh tests/test-deploy-tags.sh` (CI; needs `shellcheck` installed locally)
+3. `shellcheck -x deploy-rollout.sh deploy.sh tests/*.sh` (CI; needs `shellcheck` installed locally)
 3a. `python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py` (CI: `.github/workflows/revelctl.yml`)
-3b. `bash tests/test-deploy-tags.sh` (CI: `.github/workflows/rotation.yml`)
+3b. `bash tests/test-deploy-tags.sh` and `bash tests/test-rollout-changes.sh` (CI: `.github/workflows/rotation.yml`)
 4. `bash -n <file>` on each changed `*.sh`
 5. If `docker-compose.yml` or `.env.example` changed: `docker compose --env-file .env.example config --quiet`
 
@@ -24,7 +24,7 @@ The full rotation suite is fast; run all of it. Parallel test runs: none needed.
 See `CLAUDE.md` and `../CLAUDE.md`. Key points: never commit or push to main; no ssh/scp to the server without explicit permission; PR and issue text in ASD-STE100; Caddy must not buffer SSR streaming responses; keep the three Redis DB indices disjoint; `DB_CONN_MAX_AGE=0` with PgBouncer; `/metrics` stays blocked on the API host. The three Caddyfiles (`Caddyfile`, `Caddyfile.cloudflare`, `Caddyfile.generic`) must stay in step.
 
 ## Security triggers
-`Caddyfile*`, `setup.sh`, `.env.example`, `rotation/**`, `docker-compose.yml`, `deploy.sh`, `deploy-rollout.sh`, `image-diff.sh`, `safe-reboot.sh`, `canary/**`, `observability/alloy-config.alloy` (PII in shipped logs), `observability/alertmanager-*`, `.github/workflows/**`. Keywords: `secret`, `token`, `password`, `key`, `webhook`, `trusted_proxies`, `on_demand`, `header`, `ports:`, `privileged`.
+`Caddyfile*`, `setup.sh`, `.env.example`, `rotation/**`, `docker-compose.yml`, `deploy.sh`, `deploy-rollout.sh`, `image-diff.sh`, `config-diff.sh`, `caddy-reload.sh`, `safe-reboot.sh`, `canary/**`, `observability/alloy-config.alloy` (PII in shipped logs), `observability/alertmanager-*`, `.github/workflows/**`. Keywords: `secret`, `token`, `password`, `key`, `webhook`, `trusted_proxies`, `on_demand`, `header`, `ports:`, `privileged`.
 
 ## Sibling repos
 - `../revel-backend` (the image the compose file runs; settings, logging config, management commands)

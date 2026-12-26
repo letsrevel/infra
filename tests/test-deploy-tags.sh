@@ -6,7 +6,8 @@ set -u
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-cp "$SRC/deploy-rollout.sh" "$SRC/image-diff.sh" "$SRC/notify-discord.sh" "$T/"
+cp "$SRC/deploy-rollout.sh" "$SRC/image-diff.sh" "$SRC/notify-discord.sh" \
+    "$SRC/config-diff.sh" "$SRC/caddy-reload.sh" "$T/"
 mkdir "$T/bin"
 # docker stub: logs each call with the tags it sees; `image inspect` returns a new ID
 # after a pull, so the deploy takes the rollout path; pull fails with STUB_PULL_FAIL=1.

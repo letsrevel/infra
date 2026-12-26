@@ -56,12 +56,34 @@ It then runs `migrate --check` for the version tag of the running `web` image in
    Use a stable connection. The rollout runs over the `ssh` session. Ctrl-C or a dropped connection (ssh exit 255) can stop it part way. `revelctl` then writes a history line with the result `interrupted` and shows how to recover:
    1. Run `revelctl status [--demo]`.
    2. On the host, run `./deploy-rollout.sh deploy <be> [<fe>]` again.
+   See "What a deploy replaces" for the services that the script rolls.
 9. It adds one line to `deploy-history.jsonl` on the host.
 10. After a successful rollout, it removes old application images (see "Images kept for rollback").
 
 The exit code is the exit code of the rollout (130 after Ctrl-C).
 
-### Frontend pin
+### What a deploy replaces
+
+`./deploy-rollout.sh deploy` replaces these containers:
+
+- When the backend image changed: `web`, `celery_default`, `celery_webhooks`, `beat` and `telegram`. Then it runs the post-deploy tasks.
+- When the frontend image changed: `frontend`.
+- When only the compose config of one of these services changed: that service. The config is its part of `docker-compose.yml` and the full content of `.env`. There are no post-deploy tasks and no Discord message, because no release shipped.
+
+`web`, the two Celery workers and `frontend` roll with zero downtime. `beat` and `telegram` are recreated.
+
+A change to any key of `.env` changes the config of every service that has `env_file: .env`, so the next deploy rolls them all. `REVEL_TAG` and `REVEL_FRONTEND_TAG` are the exception.
+An upgrade of Docker Compose can change the hash format. Then the next deploy also rolls them all once.
+
+**Not replaced.** A deploy never recreates `caddy`, the database, Redis, PgBouncer or the observability services. When their config changed, the output has a `NOT APPLIED` line with the command. Run it in a maintenance window. When the Caddyfile changed, the line names `./deploy-rollout.sh reload-caddy`, which has no downtime.
+
+**Docker Compose 5.5.0 or later is necessary for the config check.** An older version leaves the content of `.env` out of `docker compose config --hash`, so the hash never matches the running container. The script then prints one warning and checks only the images. To apply a config change there, run `./deploy-rollout.sh roll <service>`.
+
+**Running and stopped replicas together.** `docker rollout` replaces only the stopped replicas of such a service, and the running ones keep the old image. So `deploy` stops before it changes anything and names the service. Remove the stopped container (`docker compose ps -a`, then `docker rm <id>`) and run the deploy again. `revelctl` records this as `rollout failed (exit 1)`.
+
+`./deploy-rollout.sh install` installs `docker-rollout` from a pinned commit and checks its SHA-256. It replaces another installed version. `deploy` does not install or update it.
+
+## Frontend pin
 
 `--fe 2.41.0` pins the frontend: `deploy-rollout.sh` pulls `revel-frontend:2.41.0` and, after the pull, writes `REVEL_FRONTEND_TAG=2.41.0` to `.env`.
 `--fe` takes `X.Y.Z` (`2.44.1`). A leading `v` is accepted and stripped, so `--fe v2.44.1` pins the same image. Frontend releases from 2.34.0 on carry the plain `X.Y.Z` image tag.
@@ -222,4 +244,5 @@ To remove dangling images by hand, see `docker image prune -f` in [MAINTENANCE.m
 ```bash
 python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
 bash tests/test-deploy-tags.sh             # deploy-rollout.sh tag arguments and the post-deploy skip, with docker stubbed
+bash tests/test-rollout-changes.sh         # what a deploy replaces, the Caddy reload and the docker-rollout pin, with docker stubbed
 ```
