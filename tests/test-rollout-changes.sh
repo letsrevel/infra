@@ -36,6 +36,7 @@ case "$*" in
     read -r _ _ img ref hash oneoff <<<"$line"
     [ "$hash" != "-" ] || hash=""
     case "$3" in
+    *State.Running*) if [ "${oneoff:-}" = oneoff ]; then echo "True true"; else echo "False false"; fi ;;
     *config-hash*) if [ "${oneoff:-}" = oneoff ]; then echo "True|$hash"; else echo "False|$hash"; fi ;;
     *Config.Image*) echo "$ref" ;;
     *.Image*) echo "$img" ;;
@@ -190,6 +191,8 @@ for s in web celery_default celery_webhooks frontend; do
 done
 reset; sed -i.bak 's/running/exited/' state/web; rm state/web.bak; echo new >state/image-be-new; run deploy
 check "all replicas stopped: not refused" "$RC/$ROLLED" "0/$ALL_BE"
+reset; drift web; echo "celery_webhooks-9 run old $BE:3.2.0 h-run oneoff" >state/celery_webhooks; run deploy
+check "only an open run container: refused, nothing rolled" "$RC/$ROLLED" "1/"
 reset; echo "web-2 exited old $BE:3.2.0 h-web" >>state/web; run roll web
 check "roll: still refused" "$RC/$ROLLED" "1/"
 has "roll: message names roll" "re-run roll"

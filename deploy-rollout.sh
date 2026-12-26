@@ -71,12 +71,20 @@ install_rollout() {
 # replica is stopped, it removes only the stopped ones, runs `up --no-recreate` and exits 0.
 # The running replicas keep the old image and the old .env, and the rollout looks successful.
 mixed_replicas() {
-    local svc=$1 verb=$2 all running
+    local svc=$1 verb=$2 all running cid mixed=0
     if ! all=$(docker compose ps -a -q "$svc") || ! running=$(docker compose ps -q "$svc"); then
         echo -e "${RED}docker compose ps failed for $svc${NC}" >&2
         return 0
     fi
-    [ -n "$running" ] && [ "$(wc -w <<<"$running")" -ne "$(wc -w <<<"$all")" ] || return 1
+    if [ -n "$running" ]; then
+        [ "$(wc -w <<<"$running")" -eq "$(wc -w <<<"$all")" ] || mixed=1
+    else
+        # No replica runs: fine, unless a `run` container is open. docker-rollout cannot remove it.
+        for cid in $all; do
+            [ "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.oneoff"}} {{.State.Running}}' "$cid" 2>/dev/null)" != "True true" ] || mixed=1
+        done
+    fi
+    [ "$mixed" -eq 1 ] || return 1
     echo -e "${RED}$svc has running and stopped replicas: $verb would leave a running replica on the old image or the old .env. Remove the stopped container, or end an open 'docker compose run $svc' ('docker compose ps -a', then 'docker rm <id>'), and re-run $verb.${NC}" >&2
 }
 
