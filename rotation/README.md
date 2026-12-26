@@ -26,8 +26,8 @@ included). A second one fails at once with `another rotate.py command ... is run
   `SALT_KEY` checks that `manage.py help rotate_encrypted_fields` works in the running `web`.
 - A deploy dir with `docker-compose.yml`, `.env` and `deploy-rollout.sh`. Prod: `~/infra`
   (the tool defaults to the parent of `rotation/`). Demo: `~/infra/revel`, run
-  `./rotation/rotate.py --dir revel ...`; that dir needs `deploy-rollout.sh`, `notify-discord.sh`
-  and `image-diff.sh` next to its compose file (symlinks are fine). State and archives live in
+  `./rotation/rotate.py --dir revel ...`; that dir needs `deploy-rollout.sh`, `notify-discord.sh`,
+  `image-diff.sh`, `config-diff.sh` and `caddy-reload.sh` next to its compose file (symlinks are fine). State and archives live in
   `<dir>/rotation/`.
 
 ## Commands

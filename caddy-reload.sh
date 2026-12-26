@@ -7,8 +7,9 @@
 
 CADDY_MOUNTED=/etc/caddy/Caddyfile
 CADDY_NEW=/tmp/Caddyfile.new
-# The last copy that Caddy accepted, so caddyfile_state can tell that it is already applied.
-CADDY_APPLIED=/tmp/Caddyfile.applied
+# The copy that Caddy serves now. /dev/shm is a tmpfs, so a container restart (which binds
+# the mount to the current host file again) also removes this record.
+CADDY_APPLIED=/dev/shm/Caddyfile.applied
 
 # caddy_host_file: the host file that docker-compose.yml mounts. Shell wins over .env, as in Compose.
 caddy_host_file() {
@@ -18,25 +19,31 @@ caddy_host_file() {
 }
 
 # _caddy_same <file in the container>: 0 same as the host file, 1 different, 2 cannot compare.
+# The file is read completely first: in a pipe, `cmp` stops at the first difference and the
+# writer fails with SIGPIPE, which looks like a container that cannot be read.
 _caddy_same() {
-    local host rc
+    local host tmp rc=0
     host=$(caddy_host_file)
     [ -r "$host" ] || return 2
-    # `if` keeps `set -e` out; both exit codes are read from PIPESTATUS.
-    if docker compose exec -T caddy cat "$1" </dev/null 2>/dev/null | cmp -s - "$host"; then
-        return 0
+    tmp=$(mktemp) || return 2
+    if docker compose exec -T caddy cat "$1" </dev/null >"$tmp" 2>/dev/null; then
+        cmp -s "$tmp" "$host" || rc=1
     else
-        rc=("${PIPESTATUS[@]}")
+        rc=2
     fi
-    [ "${rc[0]}" -eq 0 ] || return 2
-    return 1
+    rm -f "$tmp"
+    return "$rc"
 }
 
-# caddyfile_state: same | stale | unknown.
+# caddyfile_state: same | stale | unknown. After a reload from a copy, only that copy counts:
+# the mounted file is then not what Caddy serves (for example after a revert on the host).
 caddyfile_state() {
     local rc=0
-    _caddy_same "$CADDY_MOUNTED" || rc=$?
-    if [ "$rc" -eq 1 ] && _caddy_same "$CADDY_APPLIED"; then rc=0; fi
+    _caddy_same "$CADDY_APPLIED" || rc=$?
+    if [ "$rc" -eq 2 ]; then
+        rc=0
+        _caddy_same "$CADDY_MOUNTED" || rc=$?
+    fi
     case "$rc" in 0) echo same ;; 1) echo stale ;; *) echo unknown ;; esac
 }
 
@@ -62,8 +69,10 @@ reload_caddy() {
         echo -e "${RED:-}caddy reload failed: the previous config is still serving. Fix $host and reload again.${NC:-}" >&2
         return 1
     fi
+    # Bookkeeping for caddyfile_state only: a failure here can only repeat or miss a notice.
     if [ "$config" = "$CADDY_NEW" ]; then
-        # Bookkeeping only: without it, the next deploy prints the Caddyfile notice again.
         docker compose exec -T caddy mv "$CADDY_NEW" "$CADDY_APPLIED" </dev/null || true
+    else
+        docker compose exec -T caddy rm -f "$CADDY_APPLIED" </dev/null || true
     fi
 }

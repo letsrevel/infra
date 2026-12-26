@@ -895,9 +895,10 @@ class RollScriptTests(unittest.TestCase):
 
     def test_deploy_recreates_beat_and_telegram_without_their_dependencies(self) -> None:
         text = (Path(__file__).resolve().parent.parent / "deploy-rollout.sh").read_text()
-        for svc in ("beat", "telegram"):
-            self.assertIn(f"docker compose up -d --no-deps --force-recreate {svc}\n", text)
-            self.assertNotIn(f"docker compose up -d --force-recreate {svc}\n", text)
+        # replace_service recreates each service outside ROLLING_SERVICES. tests/test-rollout-changes.sh runs it.
+        self.assertIn("ROLLING_SERVICES=(web celery_default celery_webhooks frontend)\n", text)
+        self.assertIn('docker compose up -d --no-deps --force-recreate "$1"\n', text)
+        self.assertNotIn("docker compose up -d --force-recreate", text)
 
 
 class DeployScriptTextTests(unittest.TestCase):
@@ -915,7 +916,8 @@ class DeployScriptTextTests(unittest.TestCase):
         self.assertIn("container changed during the check; re-run roll", self.text)
 
     def test_deploy_rolls_a_component_that_is_behind_its_local_tag(self) -> None:
-        self.assertIn('component_behind "$IMAGE_BACKEND" web celery_default celery_webhooks beat telegram && backend_changed=1', self.text)
+        self.assertIn("BACKEND_SERVICES=(web celery_default celery_webhooks beat telegram)\n", self.text)
+        self.assertIn('component_behind "$IMAGE_BACKEND" "${BACKEND_SERVICES[@]}" && backend_changed=1', self.text)
         self.assertIn('component_behind "$IMAGE_FRONTEND" frontend && frontend_changed=1', self.text)
         self.assertLess(self.text.index("component_behind \"$IMAGE_BACKEND\""), self.text.index("nothing to deploy"))
 

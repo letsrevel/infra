@@ -65,7 +65,8 @@ install_rollout() {
 
 # mixed_replicas <service> <deploy|roll>
 # Succeeds, with a message, when the service has running and stopped replicas together, or
-# when `ps` fails: the caller must then stop.
+# when `ps` fails: the caller must then stop. A running `docker compose run` container counts
+# too: only `ps -a` lists it, so docker-rollout takes it for a stopped replica and fails.
 # Confirmed in the source of docker-rollout v0.14 and in a real run (infra#88): when any
 # replica is stopped, it removes only the stopped ones, runs `up --no-recreate` and exits 0.
 # The running replicas keep the old image and the old .env, and the rollout looks successful.
@@ -76,7 +77,7 @@ mixed_replicas() {
         return 0
     fi
     [ -n "$running" ] && [ "$(wc -w <<<"$running")" -ne "$(wc -w <<<"$all")" ] || return 1
-    echo -e "${RED}$svc has running and stopped replicas: $verb would leave a running replica on the old image or the old .env. Remove the stopped container ('docker compose ps -a', then 'docker rm <id>') and re-run $verb.${NC}" >&2
+    echo -e "${RED}$svc has running and stopped replicas: $verb would leave a running replica on the old image or the old .env. Remove the stopped container, or end an open 'docker compose run $svc' ('docker compose ps -a', then 'docker rm <id>'), and re-run $verb.${NC}" >&2
 }
 
 # is_rolling <service>: succeeds for a service that `docker rollout` replaces.
@@ -103,7 +104,7 @@ report_not_applied() {
     while read -r svc _; do
         case " ${BACKEND_SERVICES[*]} frontend post_deploy " in *" $svc "*) continue ;; esac
         if [ -n "$svc" ] && config_changed "$svc"; then
-            echo -e "${YELLOW}NOT APPLIED: the config of $svc changed. A deploy does not recreate it. In a maintenance window: docker compose up -d --no-deps $svc${NC}"
+            echo -e "${YELLOW}NOT APPLIED: the config of $svc changed, or it has no container. A deploy does not touch it. In a maintenance window: docker compose up -d --no-deps $svc${NC}"
         fi
     done <<<"$CONFIG_HASHES"
     case "$(caddyfile_state)" in
@@ -177,6 +178,15 @@ deploy() {
     if [ -n "$tag" ]; then
         use_backend_tag "$tag" || return 1
     fi
+    if [ -z "$tag" ]; then
+        # Without a tag the deploy does not write .env, but it rolls services onto it. During a
+        # rotation, that would race the `roll` of rotate.py. No flock: warn, as before.
+        if command -v flock >/dev/null 2>&1; then
+            lock_rotation || return 1
+        else
+            echo -e "${YELLOW}WARNING: flock not found: a running rotate.py command is not detected.${NC}"
+        fi
+    fi
     if [ -n "$fe_tag" ]; then
         use_frontend_tag "$fe_tag" || return 1
     fi
@@ -229,14 +239,14 @@ deploy() {
         if [ "$backend_changed" -eq 1 ]; then
             to_roll+=("$svc")
         elif config_changed "$svc"; then
-            echo -e "${YELLOW}The config of $svc changed.${NC}"
+            echo -e "${YELLOW}$svc: the config changed, or it has no container.${NC}"
             to_roll+=("$svc")
         fi
     done
 
     local roll_frontend=$frontend_changed
     if [ "$frontend_changed" -eq 0 ] && config_changed frontend; then
-        echo -e "${YELLOW}The config of frontend changed.${NC}"
+        echo -e "${YELLOW}frontend: the config changed, or it has no container.${NC}"
         roll_frontend=1
     fi
 

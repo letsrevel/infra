@@ -296,7 +296,7 @@ Delete the old `backup_*.sql` files once the owner has a copy off the server and
 
 ## Recreate Caddy after a config change
 
-A deploy never recreates `caddy`. When its compose config changed (its part of `docker-compose.yml`, or any key of `.env`), the deploy prints `NOT APPLIED: the config of caddy changed`. This needs its own window, because all sites are down until the new container listens: expect a few seconds. Certificates stay in the `caddy_data` volume.
+A deploy never recreates `caddy`. When its compose config changed (its part of `docker-compose.yml`, or any key of `.env`), the deploy prints a `NOT APPLIED` line for caddy. This needs its own window, because all sites are down until the new container listens: expect a few seconds. Certificates stay in the `caddy_data` volume.
 
 1. Silence `CanaryLoginFailed` for the window.
 2. Check that the new container starts with a valid Caddyfile:

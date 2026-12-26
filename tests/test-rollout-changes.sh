@@ -46,6 +46,7 @@ case "$*" in
 "compose cp "*)
     [ "${STUB_CP_FAIL:-0}" = 1 ] && exit 1
     dst=${*: -1}; cp "${*: -2:1}" "$STUB_DIR/caddy${dst#caddy:}" ;;
+"compose exec -T caddy rm -f "*) rm -f "$STUB_DIR/caddy$7" ;;
 "compose exec -T caddy mv "*) mv "$STUB_DIR/caddy$6" "$STUB_DIR/caddy$7" ;;
 "compose exec "*"caddy caddy reload"*)
     [ "${STUB_RELOAD_FAIL:-0}" = 1 ] && exit 1
@@ -54,7 +55,8 @@ case "$*" in
 esac
 exit 0
 S
-printf '#!/bin/bash\nexit 0\n' >"$T/bin/flock"
+# shellcheck disable=SC2016 # the stub expands these
+printf '#!/bin/bash\necho "$*" >"$STUB_DIR/flocked"\nexit "${STUB_LOCKED:-0}"\n' >"$T/bin/flock"
 # curl stub: the download is $STUB_DIR/download.
 cat >"$T/bin/curl" <<'S'
 #!/bin/bash
@@ -74,7 +76,7 @@ hasnt() { if grep -qF -- "$2" <<<"$OUT"; then echo "FAIL - $1 ('$2' in the outpu
 BE=ghcr.io/letsrevel/revel FE=ghcr.io/letsrevel/revel-frontend
 # reset: everything runs the current images and config; the Caddyfile is in step.
 reset() {
-    rm -rf state caddy served pulled && mkdir -p state caddy/etc/caddy caddy/tmp && : >docker.log
+    rm -rf state caddy served pulled && mkdir -p state caddy/etc/caddy caddy/tmp caddy/dev/shm && : >docker.log
     printf 'REVEL_TAG=3.2.0\nREVEL_FRONTEND_TAG=2.41.0\n' >.env
     echo 5.8.1 >state/version
     echo old >state/image-be-new
@@ -93,6 +95,11 @@ drift() { local s; for s in "$@"; do sed -i.bak "s/ h-$s\$/ h-before/; s/ h-$s /
 run() {
     : >docker.log && rm -f pulled
     OUT=$(./deploy-rollout.sh "$@" 2>&1) && RC=0 || RC=$?
+    # The stub prints this for each `compose config` form that shows the values of .env.
+    if grep -qF 'SECRET=leak' <<<"$OUT" || grep -qE 'compose config( --format.*| [a-z_]+)?$' docker.log; then
+        echo "FAIL - 'deploy-rollout.sh $*' resolved the compose config (it holds the .env values)"
+        fail=1
+    fi
     ROLLED=$(sed -nE 's/^docker rollout -t 120 //p; s/^docker compose up -d --no-deps --force-recreate //p' docker.log | tr '\n' ' ')
 }
 calls() { grep -cF -- "$1" docker.log; }
@@ -113,6 +120,9 @@ check "backend image: post-deploy tasks run" "$(calls 'compose run --rm --no-dep
 reset; echo new >state/image-fe-new; run deploy
 check "frontend image: only frontend" "$ROLLED" "frontend "
 
+reset; echo "beat-1 running older $BE:3.2.0 h-beat" >state/beat; run deploy
+check "one container behind the local tag: all backend services" "$ROLLED" "$ALL_BE"
+
 echo "# config changed (infra#99)"
 reset; drift web; run deploy
 check "config: exits 0" "$RC" 0
@@ -125,6 +135,13 @@ reset; echo "web-2 running old $BE:3.2.0 h-before" >>state/web; run deploy
 check "config: one old replica of two is enough" "$ROLLED" "web "
 reset; echo "web-9 running old $BE:3.2.0 h-run oneoff" >>state/web; run deploy
 check "config: a one-off container does not count" "$ROLLED" ""
+
+reset; rm state/celery_webhooks state/prometheus; run deploy
+check "no container: an app service is started" "$ROLLED" "celery_webhooks "
+has "no container: another service is only named" "docker compose up -d --no-deps prometheus"
+reset; run deploy; check "rotation lock taken without a tag" "$(cat flocked)" "-n 9"
+reset; drift web; STUB_LOCKED=1 run deploy
+check "rotation running: refused, nothing rolled" "$RC/$ROLLED" "1/"
 
 echo "# image and config changed"
 reset; drift web frontend; echo new >state/image-be-new; run deploy
@@ -161,7 +178,6 @@ check "Compose v5.5.0: checked" "$ROLLED" "web "
 reset; sed -i.bak 's/ h-web$/ -/' state/web; rm state/web.bak; run deploy
 check "label missing: not rolled" "$RC/$ROLLED" "0/"
 has "label missing: warns" "cannot read the config hash of a web container"
-check "no plain 'compose config' (it prints .env)" "$(grep -cE 'compose config *$' docker.log)" 0
 
 echo "# mixed replicas (infra#85)"
 for s in web celery_default celery_webhooks frontend; do
@@ -188,7 +204,19 @@ run reload-caddy
 check "stale: the new file is served" "$RC/$(cat served)" "0/v2"
 run deploy
 hasnt "stale: no notice after the reload" "NOT APPLIED"
-echo v3 >Caddyfile; run reload-caddy
+{ echo first; yes 'a long Caddyfile line' | head -n 20000; } >caddy/etc/caddy/Caddyfile; rm -f caddy/dev/shm/*
+run reload-caddy
+check "a large file that differs in line 1 is not 'cannot compare'" "$RC/$(cat served)" "0/v2"
+echo v1 >caddy/etc/caddy/Caddyfile
+echo v1 >Caddyfile; run deploy
+has "reverted after a reload from a copy: named" "NOT APPLIED: the Caddyfile changed"
+run reload-caddy
+check "reverted: the old file is served again" "$RC/$(cat served)" "0/v1"
+echo v2 >Caddyfile; run deploy
+has "the same change again: named" "NOT APPLIED: the Caddyfile changed"
+run reload-caddy; echo v3 >Caddyfile; run deploy
+has "changed again after a copy: named" "NOT APPLIED: the Caddyfile changed"
+run reload-caddy
 check "stale again: the newest file is served" "$RC/$(cat served)" "0/v3"
 reset; echo v2 >Caddyfile
 for f in STUB_RELOAD_FAIL STUB_CP_FAIL STUB_CADDY_DOWN; do
@@ -209,6 +237,12 @@ OUT=$(./deploy.sh update 2>&1) && RC=0 || RC=$?
 check "deploy.sh update: the new file is served" "$RC/$(cat served)" "0/v2"
 OUT=$(STUB_RELOAD_FAIL=1 ./deploy.sh update 2>&1) && RC=0 || RC=$?
 check "deploy.sh update: reload failure fails" "$RC" 1
+
+echo "# compose file: the image tags stay out of the config hash (infra#99)"
+n=$(grep -c '^    env_file:' "$SRC/docker-compose.yml")
+for k in REVEL_TAG REVEL_FRONTEND_TAG; do
+    check "$k is empty in each service with env_file" "$(grep -cE "^      (- $k=|$k: \"\")\$" "$SRC/docker-compose.yml")" "$n"
+done
 
 echo "# pinned docker-rollout (infra#88)"
 P=$HOME/.docker/cli-plugins/docker-rollout

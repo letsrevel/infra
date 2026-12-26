@@ -58,8 +58,11 @@ Deploy production and the demo with `bin/revelctl deploy --be <tag> [--fe <tag>]
 ### Configuration Reloads
 
 ```bash
-# Reload Prometheus configuration (without restart)
+# Reload Prometheus alert rules (observability/alerts is a directory mount)
 docker compose exec prometheus kill -HUP 1
+
+# Apply a change to prometheus-config.yml: a single-file mount, HUP reads the old file after a `git pull`
+docker compose up -d --no-deps --force-recreate prometheus
 
 # Reload Alertmanager configuration
 docker compose restart alertmanager

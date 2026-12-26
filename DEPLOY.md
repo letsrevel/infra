@@ -68,7 +68,7 @@ The exit code is the exit code of the rollout (130 after Ctrl-C).
 
 - When the backend image changed: `web`, `celery_default`, `celery_webhooks`, `beat` and `telegram`. Then it runs the post-deploy tasks.
 - When the frontend image changed: `frontend`.
-- When only the compose config of one of these services changed: that service. The config is its part of `docker-compose.yml` and the full content of `.env`. There are no post-deploy tasks and no Discord message, because no release shipped.
+- When only the compose config of one of these services changed, or an active one has no container: that service. The config is its part of `docker-compose.yml` and the full content of `.env`. There are no post-deploy tasks and no Discord message, because no release shipped.
 
 `web`, the two Celery workers and `frontend` roll with zero downtime. `beat` and `telegram` are recreated.
 
@@ -79,7 +79,7 @@ An upgrade of Docker Compose can change the hash format. Then the next deploy al
 
 **Docker Compose 5.5.0 or later is necessary for the config check.** An older version leaves the content of `.env` out of `docker compose config --hash`, so the hash never matches the running container. The script then prints one warning and checks only the images. To apply a config change there, run `./deploy-rollout.sh roll <service>`.
 
-**Running and stopped replicas together.** `docker rollout` replaces only the stopped replicas of such a service, and the running ones keep the old image. So `deploy` stops before it changes anything and names the service. Remove the stopped container (`docker compose ps -a`, then `docker rm <id>`) and run the deploy again. `revelctl` records this as `rollout failed (exit 1)`.
+**Running and stopped replicas together.** `docker rollout` replaces only the stopped replicas of such a service, and the running ones keep the old image. So `deploy` stops before it changes anything and names the service. Remove the stopped container (`docker compose ps -a`, then `docker rm <id>`) and run the deploy again. An open `docker compose run` container of the service has the same effect: end it first. `revelctl` records this as `rollout failed (exit 1)`.
 
 `./deploy-rollout.sh install` installs `docker-rollout` from a pinned commit and checks its SHA-256. It replaces another installed version. `deploy` does not install or update it.
 

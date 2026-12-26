@@ -31,9 +31,9 @@ load_config_hashes() {
 }
 
 # config_changed <service>: succeeds when a container of the service was created from another
-# config than the one on disk. One-off containers (`docker compose run`) do not count.
+# config than the one on disk, or when an active service has no container yet. One-off containers (`docker compose run`) do not count.
 config_changed() {
-    local svc=$1 want cids cid labels oneoff have
+    local svc=$1 want cids cid labels oneoff have found=0
     [ -n "$CONFIG_HASHES" ] || return 1
     want=$(awk -v s="$svc" '$1 == s { print $2 }' <<<"$CONFIG_HASHES")
     [ -n "$want" ] || return 1 # not in the active profiles
@@ -42,11 +42,12 @@ config_changed() {
         labels=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.oneoff"}}|{{index .Config.Labels "com.docker.compose.config-hash"}}' "$cid" 2>/dev/null) || labels="|"
         oneoff=${labels%%|*} have=${labels#*|}
         [ "$oneoff" != "True" ] || continue
+        found=1
         if [ -z "$have" ]; then
             echo -e "${YELLOW:-}WARNING: cannot read the config hash of a $svc container: its config is not checked.${NC:-}" >&2
             continue
         fi
         [ "$have" = "$want" ] || return 0
     done
-    return 1
+    [ "$found" -eq 0 ]
 }
