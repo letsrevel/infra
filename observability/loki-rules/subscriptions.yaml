@@ -19,7 +19,7 @@ groups:
           severity: critical
         annotations:
           summary: "Member paid an ended subscription: refund in Stripe or restore membership"
-          description: "A Stripe invoice was paid for a cancelled or expired subscription. The member gets no membership. Nothing fixes this automatically. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Refund the payment (payment_intent_id). If that field is empty, find the payment with stripe_invoice_id. Check that the Stripe subscription is cancelled. If the member must keep access, add the membership by hand in Django admin."
+          description: "A Stripe invoice was paid for a cancelled or expired subscription. The member gets no membership. Nothing fixes this automatically. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Choose one of two actions. Refund the payment (payment_intent_id). If that field is empty, find the payment with stripe_invoice_id. Or, if the member must keep access, keep the payment. Then set the organization member record to active in Django admin. Add the record only if there is none. In both cases, check that the Stripe subscription is cancelled."
 
       - alert: SubscriptionCheckoutPaidButUnlinked
         expr: |
