@@ -145,6 +145,13 @@ loki.process "parse_json" {
     replace    = "[email]"
   }
 
+  // Session metadata can hold free text when it is not a UUID, so redact it too.
+  stage.replace {
+    source     = "membership_subscription_id"
+    expression = "([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})"
+    replace    = "[email]"
+  }
+
   stage.labels {
     values = {
       level = "",

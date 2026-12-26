@@ -18,8 +18,8 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "Member paid an ended subscription: refund or relink it by hand"
-          description: "A Stripe invoice was paid for a cancelled or expired subscription. The member gets no membership and nothing fixes this automatically. In Grafana Explore, read the line metadata. Refund the payment in Stripe (payment_intent_id; if it is empty, find the payment by stripe_invoice_id) or give the member the membership again by hand."
+          summary: "Member paid an ended subscription: refund in Stripe or restore membership"
+          description: "A Stripe invoice was paid for a cancelled or expired subscription. The member gets no membership. Nothing fixes this automatically. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Refund the payment (payment_intent_id). If that field is empty, find the payment with stripe_invoice_id. Check that the Stripe subscription is cancelled. If the member must keep access, add the membership by hand in Django admin."
 
       - alert: SubscriptionCheckoutPaidButUnlinked
         expr: |
@@ -33,8 +33,8 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "Member paid at checkout but has no membership: link or refund it by hand"
-          description: "A completed subscription Checkout Session is still not linked to its local subscription after a day. The member paid and has no membership. The nightly sweep keeps the row and repeats this alert until you fix it. In Grafana Explore, read the line metadata. Link the Stripe subscription of the session (session_id) to the row (subscription_id), or refund the session in Stripe and cancel the Stripe subscription."
+          summary: "Paid checkout has no membership: resend its checkout event in Stripe"
+          description: "A completed subscription Checkout Session is not linked to its subscription after a day. The member paid and has no membership. This alert repeats each night until the subscription is linked. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Find the checkout.session.completed event of the session (session_id). Fix the cause of its failed deliveries. Then resend the event to the Revel webhook endpoint. Revel links the subscription (subscription_id) and gives the membership. To refund, link first. Then refund the full payment in Stripe, and Revel cancels the subscription. A refund without the link does not stop this alert."
 
       - alert: SubscriptionPaidWhileBlacklisted
         expr: |
@@ -49,7 +49,7 @@ groups:
           severity: critical
         annotations:
           summary: "Blacklisted user paid a subscription: refund it and cancel it in Stripe"
-          description: "The payment of a hard-blacklisted user settled. Revel grants no membership, so a refund is owed. In Grafana Explore, read the line metadata. Refund the payment in Stripe and check that the Stripe subscription (stripe_subscription_id) is cancelled."
+          description: "The payment of a hard-blacklisted user settled. Revel grants no membership, so a refund is owed. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Find the last paid invoice of the Stripe subscription (stripe_subscription_id). Refund its payment. Check that the Stripe subscription is cancelled."
 
       - alert: SubscriptionCheckoutWhileTerminal
         expr: |
@@ -64,7 +64,7 @@ groups:
           severity: warning
         annotations:
           summary: "Checkout paid on an ended subscription: refund it in Stripe"
-          description: "A Checkout Session completed for a cancelled or expired subscription. Revel tries to cancel the new Stripe subscription, but the first invoice is already paid. In Grafana Explore, read the line metadata. Refund the payment of the session (session_id) in Stripe and check that the Stripe subscription (stripe_subscription_id) is cancelled."
+          description: "A Checkout Session completed for a cancelled or expired subscription. Revel tries to cancel the new Stripe subscription. The first invoice is already paid. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Refund the payment of the session (session_id). Check that the Stripe subscription (stripe_subscription_id) is cancelled."
 
       - alert: SubscriptionCheckoutWithoutRow
         expr: |
@@ -79,7 +79,7 @@ groups:
           severity: warning
         annotations:
           summary: "Paid checkout matches no subscription: cancel and refund it in Stripe"
-          description: "A completed subscription Checkout Session matches no local subscription. The Stripe subscription continues to bill and Revel grants no membership. In Grafana Explore, read the line metadata. Find the session (session_id) in Stripe, cancel its subscription and refund the payment."
+          description: "A completed subscription Checkout Session matches no local subscription. Stripe continues to bill it. Revel grants no membership. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. The line does not name the organization, so search the connected accounts for the session (session_id). Cancel its subscription. Refund the payment."
 
       - alert: SubscriptionPaidWhilePaused
         expr: |
@@ -94,7 +94,7 @@ groups:
           severity: warning
         annotations:
           summary: "Invoice paid on a paused subscription: resume the member or refund"
-          description: "An invoice settled while staff had paused the subscription. Revel records the payment and keeps the pause. Ask the organization to resume the member or to refund the payment. In Grafana Explore, read the line metadata (organization_id, subscription_id, stripe_invoice_id)."
+          description: "An invoice was paid while staff had paused the subscription. Revel records the payment and keeps the pause. In Grafana Explore, read the line metadata. Ask the organization (organization_id) to resume the member or to refund the payment (stripe_invoice_id)."
 
       - alert: SubscriptionPaymentIntentUnresolved
         expr: |
@@ -108,5 +108,5 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Membership payment has no PaymentIntent: repair the payment record"
-          description: "Revel recorded a membership payment without a PaymentIntent id. A later refund in Stripe cannot mark this payment as refunded. In Grafana Explore, read the line metadata. Find the PaymentIntent of the invoice (stripe_invoice_id) in Stripe and set it on the payment of the subscription (subscription_id)."
+          summary: "Membership payment has no PaymentIntent: set it in a Django shell"
+          description: "Revel recorded a membership payment without a PaymentIntent id. A refund in Stripe cannot mark this payment as refunded. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Find the PaymentIntent of the invoice (stripe_invoice_id). Django admin cannot edit this field. In a Django shell, set stripe_payment_intent_id on the MembershipPayment with this stripe_invoice_id. Do this before any refund. Then check the platform_fee of the payment, which can also be wrong."
