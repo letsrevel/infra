@@ -31,6 +31,7 @@ case "$*" in
 "image inspect"*)
     case "$*" in *revel-frontend:*) f=fe ;; *) f=be ;; esac
     if [ -f "$STUB_DIR/pulled" ]; then cat "$D/image-$f-new"; else echo old; fi ;;
+"inspect --format {{range .Mounts}}"*) cat "$D/mount" ;;
 "inspect --format "*)
     line=$(cat "$D"/[a-z]* 2>/dev/null | awk -v c="${*: -1}" '$1 == c && NF >= 4 { print; exit }')
     read -r _ _ img ref hash oneoff <<<"$line"
@@ -44,6 +45,9 @@ case "$*" in
 "compose exec -T caddy cat "*)
     [ "${STUB_CADDY_DOWN:-0}" = 1 ] && exit 1
     cat "$STUB_DIR/caddy${*: -1}" 2>/dev/null || exit 1 ;;
+"compose exec -T caddy sh -c "*)
+    [ "${STUB_CADDY_DOWN:-0}" = 1 ] && exit 1
+    echo pending >"$STUB_DIR/caddy/dev/shm/Caddyfile.applied" ;;
 "compose cp "*)
     [ "${STUB_CP_FAIL:-0}" = 1 ] && exit 1
     dst=${*: -1}; cp "${*: -2:1}" "$STUB_DIR/caddy${dst#caddy:}" ;;
@@ -52,12 +56,13 @@ case "$*" in
 "compose exec "*"caddy caddy reload"*)
     [ "${STUB_RELOAD_FAIL:-0}" = 1 ] && exit 1
     f=$(sed -E 's/.*--config ([^ ]+).*/\1/' <<<"$*")
-    cp "$STUB_DIR/caddy$f" "$STUB_DIR/served" ;;
+    cp "$STUB_DIR/caddy$f" "$STUB_DIR/served"
+    [ "${STUB_KILL:-0}" = 0 ] || kill -9 "$PPID" ;;
 esac
 exit 0
 S
 # shellcheck disable=SC2016 # the stub expands these
-printf '#!/bin/bash\necho "$*" >"$STUB_DIR/flocked"\nexit "${STUB_LOCKED:-0}"\n' >"$T/bin/flock"
+printf '#!/bin/bash\necho "$*" >"$STUB_DIR/flocked"\n[ "$1" = -w ] && exit "${STUB_RELOAD_LOCKED:-0}"\nexit "${STUB_LOCKED:-0}"\n' >"$T/bin/flock"
 # curl stub: the download is $STUB_DIR/download.
 cat >"$T/bin/curl" <<'S'
 #!/bin/bash
@@ -89,6 +94,7 @@ reset() {
         case $s in frontend) ref=$FE:2.41.0 ;; caddy | revel_postgres | prometheus) ref=x:1 ;; *) ref=$BE:3.2.0 ;; esac
         [ $s = post_deploy ] || echo "$s-1 running old $ref h-$s" >state/$s
     done
+    echo "$PWD/Caddyfile" >state/mount
     echo v1 >Caddyfile && cp Caddyfile caddy/etc/caddy/Caddyfile
 }
 drift() { local s; for s in "$@"; do sed -i.bak "s/ h-$s\$/ h-before/; s/ h-$s / h-before /" "state/$s" && rm "state/$s.bak"; done; }
@@ -180,15 +186,26 @@ reset; sed -i.bak 's/ h-web$/ -/' state/web; rm state/web.bak; run deploy
 check "label missing: not rolled" "$RC/$ROLLED" "0/"
 has "label missing: warns" "cannot read the config hash of a web container"
 
+reset; drift web; mkdir -p rotation; echo '{"secrets": {"DB_PASSWORD": {"step": "pending"}}}' >rotation/state.json; run deploy
+check "interrupted rotation: no config roll" "$RC/$ROLLED" "0/"
+has "interrupted rotation: warns" "rotate.py command was interrupted"
+echo '{"secrets": {"DB_PASSWORD": {"step": "staged"}}}' >rotation/state.json; run deploy
+check "finished rotation: config roll" "$ROLLED" "web "
+rm rotation/state.json
+
 echo "# mixed replicas (infra#85)"
 for s in web celery_default celery_webhooks frontend; do
     reset; echo new >state/image-be-new; before=$(cat .env)
     echo "$s-2 exited old x:1 h-$s" >>state/$s; run deploy 3.3.0 2.42.0
     check "mixed $s: refused" "$([ "$RC" != 0 ] && echo refused)" refused
     has "mixed $s: says how to recover" "$s has running and stopped replicas: deploy would"
-    check "mixed $s: no pull, nothing rolled" "$(calls 'compose pull')/$ROLLED" "0/"
+    check "mixed $s: nothing rolled" "$ROLLED" ""
     check "mixed $s: .env unchanged" "$(cat .env)" "$before"
 done
+reset; echo new >state/image-be-new; echo "frontend-2 exited old x:1 h-frontend" >>state/frontend
+sed -i.bak 's/^frontend-2 exited old x:1/frontend-2 exited old ghcr.io\/letsrevel\/revel-frontend:2.41.0/' state/frontend; rm state/frontend.bak
+REVEL_SKIP_POST_DEPLOY=1 run deploy 3.1.0
+check "mixed frontend does not block a backend rollback" "$RC/$ROLLED" "0/$ALL_BE"
 reset; sed -i.bak 's/running/exited/' state/web; rm state/web.bak; echo new >state/image-be-new; run deploy
 check "all replicas stopped: not refused" "$RC/$ROLLED" "0/$ALL_BE"
 reset; drift web; echo "celery_webhooks-9 run old $BE:3.2.0 h-run oneoff" >state/celery_webhooks; run deploy
@@ -232,8 +249,20 @@ has "after a failed reload the notice stays" "NOT APPLIED: the Caddyfile changed
 reset; STUB_CADDY_DOWN=1 run deploy
 check "caddy down: deploy not blocked" "$RC" 0
 has "caddy down: deploy warns" "cannot compare the Caddyfile"
-reset; echo generic >Caddyfile.generic; echo 'CADDYFILE_PATH=./Caddyfile.generic' >>.env; run reload-caddy
-check "CADDYFILE_PATH from .env" "$RC/$(cat served)" "0/generic"
+reset; echo generic >Caddyfile.generic; echo "$PWD/Caddyfile.generic" >state/mount
+echo 'CADDYFILE_PATH: ./Caddyfile.generic' >>.env; run reload-caddy
+check "the file that is mounted is used, not a parsed .env" "$RC/$(cat served)" "0/generic"
+reset; : >state/mount; run reload-caddy
+check "mount not found: no reload" "$RC/$(cat served 2>/dev/null)" "1/"
+reset; STUB_RELOAD_LOCKED=1 run reload-caddy
+check "another reload is running: refused" "$RC/$(cat served 2>/dev/null)" "1/"
+# Killed after Caddy took the copy and before the record: v2 is served, the host goes back to v1.
+reset; echo v2 >Caddyfile
+STUB_KILL=1 run reload-caddy
+check "interrupted reload: fails" "$([ "$RC" != 0 ] && echo failed)" failed
+echo v1 >Caddyfile; run deploy
+check "interrupted reload: v2 is served" "$(cat served)" v2
+has "interrupted reload, then a revert: named" "NOT APPLIED: the Caddyfile changed"
 # deploy.sh update: the same helper, and a failure still fails the update.
 reset; printf 'DB_NAME=a\nDB_USER=b\nDB_PASSWORD=c\n' >>.env; echo v2 >Caddyfile
 OUT=$(./deploy.sh update 2>&1) && RC=0 || RC=$?

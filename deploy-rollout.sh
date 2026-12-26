@@ -199,12 +199,7 @@ deploy() {
         use_frontend_tag "$fe_tag" || return 1
     fi
     check_images || return 1
-    # Before the pull and before any write to .env: a refusal changes nothing (infra#85).
-    local svc mixed=0
-    for svc in "${ROLLING_SERVICES[@]}"; do
-        ! mixed_replicas "$svc" deploy || mixed=1
-    done
-    [ "$mixed" -eq 0 ] || return 1
+    local svc
     echo -e "${YELLOW}Backend image: ${IMAGE_BACKEND}${NC}"
     [ -z "$fe_tag" ] || echo -e "${YELLOW}Frontend image: ${IMAGE_FRONTEND}${NC}"
     [ -n "$tag" ] || pin_notice
@@ -218,16 +213,6 @@ deploy() {
 
     echo -e "${YELLOW}Pulling images...${NC}"
     docker compose pull web frontend celery_default celery_webhooks beat telegram
-    # The pull succeeded, so the tag exists: keep it in .env for later compose commands.
-    if [ -n "$tag" ]; then
-        save_backend_tag "$tag"
-        echo -e "${GREEN}Saved REVEL_TAG=${tag} in .env${NC}"
-    fi
-    if [ -n "$fe_tag" ]; then
-        save_frontend_tag "$fe_tag"
-        echo -e "${GREEN}Saved REVEL_FRONTEND_TAG=${fe_tag} in .env${NC}"
-    fi
-
     new_backend=$(image_id "$IMAGE_BACKEND")
     new_frontend=$(image_id "$IMAGE_FRONTEND")
 
@@ -256,6 +241,26 @@ deploy() {
     if [ "$frontend_changed" -eq 0 ] && config_changed frontend; then
         echo -e "${YELLOW}frontend: the config changed, or it has no container.${NC}"
         roll_frontend=1
+    fi
+
+    # Only the services that this run replaces: the state of another one must not block a
+    # release or a rollback. The pull changed no container and .env is not written yet, so a
+    # refusal leaves everything as it runs now (infra#85).
+    local mixed=0 checked=(${to_roll[@]+"${to_roll[@]}"})
+    [ "$roll_frontend" -eq 0 ] || checked+=(frontend)
+    for svc in ${checked[@]+"${checked[@]}"}; do
+        if is_rolling "$svc" && mixed_replicas "$svc" deploy; then mixed=1; fi
+    done
+    [ "$mixed" -eq 0 ] || return 1
+
+    # The pull succeeded, so the tag exists: keep it in .env for later compose commands.
+    if [ -n "$tag" ]; then
+        save_backend_tag "$tag"
+        echo -e "${GREEN}Saved REVEL_TAG=${tag} in .env${NC}"
+    fi
+    if [ -n "$fe_tag" ]; then
+        save_frontend_tag "$fe_tag"
+        echo -e "${GREEN}Saved REVEL_FRONTEND_TAG=${fe_tag} in .env${NC}"
     fi
 
     if [ "${#to_roll[@]}" -eq 0 ] && [ "$roll_frontend" -eq 0 ]; then

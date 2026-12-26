@@ -79,7 +79,9 @@ An upgrade of Docker Compose can change the hash format. Then the next deploy al
 
 **Docker Compose 5.5.0 or later is necessary for the config check.** An older version leaves the content of `.env` out of `docker compose config --hash`, so the hash never matches the running container. The script then prints one warning and checks only the images. To apply a config change there, run `./deploy-rollout.sh roll <service>`.
 
-**Running and stopped replicas together.** `docker rollout` replaces only the stopped replicas of such a service, and the running ones keep the old image. So `deploy` stops before it changes anything and names the service. Remove the stopped container (`docker compose ps -a`, then `docker rm <id>`) and run the deploy again. An open `docker compose run` container of the service has the same effect: end it first. `revelctl` records this as `rollout failed (exit 1)`.
+**An interrupted rotation.** When `rotate.py` left a secret `pending`, the deploy prints a warning and checks only the images. Run `rotation/rotate.py status` and finish the rotation first.
+
+**Running and stopped replicas together.** `docker rollout` replaces only the stopped replicas of such a service, and the running ones keep the old image. So `deploy` stops when it must replace such a service, and names it. At that point it has pulled the images, but it has not changed `.env` or a container. A service that this deploy does not replace is not checked. Remove the stopped container (`docker compose ps -a`, then `docker rm <id>`) and run the deploy again. An open `docker compose run` container of the service has the same effect: end it first. `revelctl` records this as `rollout failed (exit 1)`.
 
 `./deploy-rollout.sh install` installs `docker-rollout` from a pinned commit and checks its SHA-256. It replaces another installed version. `deploy` does not install or update it.
 
