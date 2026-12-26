@@ -199,6 +199,12 @@ deploy() {
         use_frontend_tag "$fe_tag" || return 1
     fi
     check_images || return 1
+    # A killed rotate.py command can leave a value in .env that the live service does not accept
+    # yet (for example DB_PASSWORD). Only rotate.py can resolve it. The lock above is free then.
+    if grep -Eqs '"step": *"pending"' rotation/state.json; then
+        echo -e "${RED}A rotate.py command was interrupted: .env can hold a secret that is not live yet. Run 'python3 rotation/rotate.py status', then 'python3 rotation/rotate.py rollback <name>' for each pending secret, and deploy again.${NC}" >&2
+        return 1
+    fi
     local svc
     echo -e "${YELLOW}Backend image: ${IMAGE_BACKEND}${NC}"
     [ -z "$fe_tag" ] || echo -e "${YELLOW}Frontend image: ${IMAGE_FRONTEND}${NC}"
@@ -251,7 +257,10 @@ deploy() {
     for svc in ${checked[@]+"${checked[@]}"}; do
         if is_rolling "$svc" && mixed_replicas "$svc" deploy; then mixed=1; fi
     done
-    [ "$mixed" -eq 0 ] || return 1
+    if [ "$mixed" -eq 1 ]; then
+        echo -e "${RED}Nothing was replaced and .env is unchanged, but the images are pulled: roll and rotate.py can refuse to run until a deploy completes.${NC}" >&2
+        return 1
+    fi
 
     # The pull succeeded, so the tag exists: keep it in .env for later compose commands.
     if [ -n "$tag" ]; then
@@ -430,7 +439,6 @@ case "${1:-}" in
         ;;
     reload-caddy)
         reload_caddy
-        echo -e "${GREEN}Caddy reloaded.${NC}"
         ;;
     *)
         usage

@@ -96,4 +96,6 @@ _reload_caddy() {
     else
         docker compose exec -T caddy rm -f "$CADDY_APPLIED" </dev/null || true
     fi
+    # Name the file: after a change of CADDYFILE_PATH, the container still mounts the old one.
+    echo -e "${GREEN:-}Caddy serves $host. (A change of CADDYFILE_PATH needs: docker compose up -d --no-deps caddy)${NC:-}"
 }

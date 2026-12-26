@@ -45,7 +45,7 @@ case "$*" in
 "compose exec -T caddy cat "*)
     [ "${STUB_CADDY_DOWN:-0}" = 1 ] && exit 1
     cat "$STUB_DIR/caddy${*: -1}" 2>/dev/null || exit 1 ;;
-"compose exec -T caddy sh -c "*)
+"compose exec -T caddy sh -c echo pending >/dev/shm/Caddyfile.applied")
     [ "${STUB_CADDY_DOWN:-0}" = 1 ] && exit 1
     echo pending >"$STUB_DIR/caddy/dev/shm/Caddyfile.applied" ;;
 "compose cp "*)
@@ -186,10 +186,13 @@ reset; sed -i.bak 's/ h-web$/ -/' state/web; rm state/web.bak; run deploy
 check "label missing: not rolled" "$RC/$ROLLED" "0/"
 has "label missing: warns" "cannot read the config hash of a web container"
 
-reset; drift web; mkdir -p rotation; echo '{"secrets": {"DB_PASSWORD": {"step": "pending"}}}' >rotation/state.json; run deploy
-check "interrupted rotation: no config roll" "$RC/$ROLLED" "0/"
-has "interrupted rotation: warns" "rotate.py command was interrupted"
-echo '{"secrets": {"DB_PASSWORD": {"step": "staged"}}}' >rotation/state.json; run deploy
+reset; drift web; echo new >state/image-be-new; before=$(cat .env); mkdir -p rotation; echo '{"secrets": {"DB_PASSWORD": {"step": "pending"}}}' >rotation/state.json; run deploy 3.3.0
+check "interrupted rotation: refused before the pull" "$RC/$ROLLED/$(calls 'compose pull')" "1//0"
+check "interrupted rotation: .env unchanged" "$(cat .env)" "$before"
+has "interrupted rotation: names the recovery" "rotation/rotate.py rollback <name>"
+run roll web
+check "interrupted rotation: rotate.py can still roll" "$RC/$ROLLED" "0/web "
+echo '{"secrets": {"DB_PASSWORD": {"step": "staged"}}}' >rotation/state.json; echo old >state/image-be-new; run deploy
 check "finished rotation: config roll" "$ROLLED" "web "
 rm rotation/state.json
 
@@ -199,6 +202,7 @@ for s in web celery_default celery_webhooks frontend; do
     echo "$s-2 exited old x:1 h-$s" >>state/$s; run deploy 3.3.0 2.42.0
     check "mixed $s: refused" "$([ "$RC" != 0 ] && echo refused)" refused
     has "mixed $s: says how to recover" "$s has running and stopped replicas: deploy would"
+    has "mixed $s: says that the images are pulled" "the images are pulled"
     check "mixed $s: nothing rolled" "$ROLLED" ""
     check "mixed $s: .env unchanged" "$(cat .env)" "$before"
 done
@@ -242,7 +246,7 @@ reset; echo v2 >Caddyfile
 for f in STUB_RELOAD_FAIL STUB_CP_FAIL STUB_CADDY_DOWN; do
     export $f=1; run reload-caddy; unset $f
     check "$f: no false success" "$([ "$RC" != 0 ] && echo failed)/$(cat served 2>/dev/null)" "failed/"
-    hasnt "$f: does not report a reload" "Caddy reloaded"
+    hasnt "$f: does not report a reload" "Caddy serves"
 done
 run deploy
 has "after a failed reload the notice stays" "NOT APPLIED: the Caddyfile changed"
@@ -252,6 +256,7 @@ has "caddy down: deploy warns" "cannot compare the Caddyfile"
 reset; echo generic >Caddyfile.generic; echo "$PWD/Caddyfile.generic" >state/mount
 echo 'CADDYFILE_PATH: ./Caddyfile.generic' >>.env; run reload-caddy
 check "the file that is mounted is used, not a parsed .env" "$RC/$(cat served)" "0/generic"
+has "the loaded file is named" "Caddy serves $PWD/Caddyfile.generic"
 reset; : >state/mount; run reload-caddy
 check "mount not found: no reload" "$RC/$(cat served 2>/dev/null)" "1/"
 reset; STUB_RELOAD_LOCKED=1 run reload-caddy

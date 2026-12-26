@@ -18,11 +18,6 @@ CONFIG_HASHES=""
 load_config_hashes() {
     local version why=""
     CONFIG_HASHES=""
-    # .env can hold a value that the live service does not accept yet. Only rotate.py can finish it.
-    if grep -Eqs '"step": *"pending"' rotation/state.json; then
-        echo -e "${YELLOW:-}WARNING: config changes (docker-compose.yml, .env) are not checked, only images: a rotate.py command was interrupted. Run 'rotation/rotate.py status', finish it, then deploy again.${NC:-}"
-        return 0
-    fi
     version=$(docker compose version --short 2>/dev/null) || version=""
     if ! [[ "$version" =~ ^v?([0-9]+)\.([0-9]+) ]]; then
         why="cannot read the Compose version"
