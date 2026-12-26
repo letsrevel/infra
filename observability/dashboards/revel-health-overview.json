@@ -781,6 +781,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Backend responses by status class",
+      "description": "The 4xx series excludes the TLS ask denials (view api:tls_ask).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1206,6 +1207,7 @@
       "id": 19,
       "type": "timeseries",
       "title": "Error rates \u2014 4xx / 5xx",
+      "description": "The 4xx series excludes the TLS ask denials (view api:tls_ask).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

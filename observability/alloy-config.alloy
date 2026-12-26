@@ -119,7 +119,8 @@ loki.process "parse_json" {
       previous_status    = "previous_status",
       credit_note_issued = "credit_note_issued",
       subscription_id    = "subscription_id",
-      // Subscription money incidents (#38): Stripe ids, a Revel id and a status enum. No personal data.
+      // Subscription money incidents (#38): Stripe ids, a Revel id and a status enum.
+      // membership_subscription_id comes from session metadata and can hold free text (redacted below).
       stripe_invoice_id          = "stripe_invoice_id",
       stripe_subscription_id     = "stripe_subscription_id",
       membership_subscription_id = "membership_subscription_id",
