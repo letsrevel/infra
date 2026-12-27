@@ -60,13 +60,15 @@ reload_caddy() {
         _reload_caddy
         return
     fi
+    # Append creates the file; the lock opens it read-only, so it also works for another user.
+    : 2>/dev/null >>.caddy-reload.lock || true
     (
         if ! flock -w 60 8; then
             echo -e "${RED:-}Another Caddy reload is running: no reload.${NC:-}" >&2
             exit 1
         fi
         _reload_caddy
-    ) 8>>.caddy-reload.lock
+    ) 8<.caddy-reload.lock
 }
 
 _reload_caddy() {

@@ -135,19 +135,22 @@ lock_rotation() {
     fi
 }
 
-# unfinished_rotation: print the names (never values) of the secrets that a stopped rotate.py
-# command left between two values: `pending`, staged but not rolled and verified (`unrolled`), or
-# with an incomplete rollback. `rotate.py rollback` resolves all three. A finished stage waits for
-# `finalize` for days and is not listed. `unrolled` stays true after a rollback to `idle`, so the
-# step counts too. Fails when the state file exists but cannot be read.
+# unfinished_rotation: print the names (never values) of the secrets for which .env and the
+# live service can differ after a stopped rotate.py command: `pending`, or staged but not rolled
+# and verified (`unrolled`). `rotate.py rollback` resolves both. Not listed:
+# - a finished stage, which waits for `finalize` for days;
+# - `rollback_incomplete`: the live service and .env hold the old value again, only the roll or the
+#   verify failed. A deploy can be the way to repair that, so it must not wait for the rollback;
+# - `idle`, where `unrolled` can still be true after a rollback.
+# Fails when the state file exists but cannot be read.
 unfinished_rotation() {
     [ -f rotation/state.json ] || return 0
     python3 -c '
 import json
 with open("rotation/state.json", encoding="utf-8") as f:
     secrets = json.load(f)["secrets"]
-print(" ".join(sorted(n for n, e in secrets.items() if e.get("step") == "pending" or (
-    e.get("step") == "staged" and (e.get("unrolled") or e.get("rollback_incomplete"))))))' 2>/dev/null
+print(" ".join(sorted(n for n, e in secrets.items() if not e.get("rollback_incomplete") and (
+    e.get("step") == "pending" or (e.get("step") == "staged" and e.get("unrolled"))))))' 2>/dev/null
 }
 
 # save_backend_tag <tag>: write REVEL_TAG=<tag> to ./.env, so that later compose

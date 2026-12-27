@@ -193,10 +193,10 @@ has "interrupted rotation: names the recovery" "rotation/rotate.py rollback <nam
 has "interrupted rotation: names the secret" "(DB_PASSWORD)"
 run roll web
 check "interrupted rotation: rotate.py can still roll" "$RC/$ROLLED" "0/web "
-for e in '"unrolled": true' '"unrolled": false, "rollback_incomplete": true'; do
-    echo "{\"secrets\": {\"DB_PASSWORD\": {\"step\": \"staged\", $e}}}" >rotation/state.json; run deploy 3.3.0
-    check "staged with $e: refused before the pull" "$RC/$ROLLED/$(calls 'compose pull')" "1//0"
-done
+echo '{"secrets": {"DB_PASSWORD": {"step": "staged", "unrolled": true}}}' >rotation/state.json; run deploy 3.3.0
+check "staged but not rolled: refused before the pull" "$RC/$ROLLED/$(calls 'compose pull')" "1//0"
+echo '{"secrets": {"DB_PASSWORD": {"step": "staged", "unrolled": true, "rollback_incomplete": true}}}' >rotation/state.json; run deploy
+check "failed roll of a rollback: a deploy can repair it" "$RC/$ROLLED" "0/$ALL_BE"
 echo '{"secrets": {"DB_PASSWORD": {"step": "idle", "unrolled": true}}}' >rotation/state.json; run deploy
 check "rolled back rotation: not refused" "$RC/$ROLLED" "0/$ALL_BE"
 echo broken >rotation/state.json; run deploy
@@ -268,6 +268,8 @@ check "the file that is mounted is used, not a parsed .env" "$RC/$(cat served)" 
 has "the loaded file is named" "Caddy serves $PWD/Caddyfile.generic"
 reset; : >state/mount; run reload-caddy
 check "mount not found: no reload" "$RC/$(cat served 2>/dev/null)" "1/"
+reset; : >.caddy-reload.lock; chmod 444 .caddy-reload.lock; run reload-caddy
+check "lock file of another user: still reloads" "$RC/$(cat served)" "0/v1"
 reset; STUB_RELOAD_LOCKED=1 run reload-caddy
 check "another reload is running: refused" "$RC/$(cat served 2>/dev/null)" "1/"
 # Killed after Caddy took the copy and before the record: v2 is served, the host goes back to v1.

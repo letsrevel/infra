@@ -2324,8 +2324,11 @@ class RolloutReadinessTests(Base):
         rot = self.make(maintenance=True)
         self.assertEqual(rot.step_of("DB_PASSWORD"), "staged")
         self.assertEqual(self.deploy_refuses(), "DB_PASSWORD")
-        rot.rollback("DB_PASSWORD")
+        with self.assertRaises(r.RotationError):  # `roll` can ask for a deploy first: no deadlock then
+            self.make(maintenance=True, fail=lambda line: "deploy-rollout.sh roll" in line).rollback("DB_PASSWORD")
         self.assertEqual(self.env("DB_PASSWORD"), "olddbpass")
+        self.assertEqual(self.deploy_refuses(), "")
+        self.make(maintenance=True).rollback("DB_PASSWORD")
         self.assertEqual(self.deploy_refuses(), "")
         self.assertEqual(self.make(**kw).stage(["DB_PASSWORD"]), 0)
         self.assertEqual(self.deploy_refuses(), "")  # finished: waits for finalize, does not block a deploy
