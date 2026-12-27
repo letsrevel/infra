@@ -150,7 +150,7 @@ This reduces notification spam by bundling related alerts.
 - **FrontendDown** - The frontend metrics endpoint is down
 - **FrontendSSRErrors** - Unhandled SSR errors are elevated
 
-### Loki Alerts (`loki-rules/refunds.yaml`, `loki-rules/telegram.yaml`)
+### Loki Alerts (`loki-rules/refunds.yaml`, `loki-rules/subscriptions.yaml`, `loki-rules/telegram.yaml`)
 
 The Loki ruler evaluates these rules (tenant `fake`, mounted read-only at `/loki/rules-local/fake`).
 Each rule matches a backend structlog event name as the log line.
@@ -160,14 +160,51 @@ The Pushover warning and info messages show only the summary, so each Loki rule 
 - **RefundFailed** - An automatic refund failed or could not start
 - **RefundFailedAfterCreated** - A refund that Revel recorded failed later at Stripe
 - **AccountDeletionFailed** - An account deletion failed
+- **SubscriptionPaidWhileTerminal** - An invoice was paid for a cancelled or expired subscription
+- **SubscriptionCheckoutPaidButUnlinked** - A completed (usually paid) subscription checkout is not linked after a day. It repeats each night until fixed
+- **SubscriptionPaidWhileBlacklisted** - A hard-blacklisted user has an active subscription. It repeats each night until cancelled, also without a new payment
 
 #### Warning
+- **SubscriptionCheckoutWhileTerminal** - A checkout completed for a cancelled or expired subscription
+- **SubscriptionCheckoutWithoutRow** - A completed (usually paid) subscription checkout matches no local subscription
+- **SubscriptionPaidWhilePaused** - An invoice was paid while the subscription was paused
+- **SubscriptionPaymentIntentUnresolved** - A membership payment was recorded without a PaymentIntent id
 - **TelegramBotNoHeartbeat** - No `telegram_bot_heartbeat` log line for 15 minutes (the bot logs one every 5 minutes). It stays silent when the bot logged no heartbeat in the last 7 days, for example a deploy without the `telegram` profile (infra#114)
 - **TelegramBotRestartLoop** - More than 6 heartbeats in 15 minutes. Each start logs one at once, so this means the container restarts again and again. The heartbeat shows that the event loop runs. It does not prove that polling works
 
 #### Info
 - **AccountErasureNotQueued** - An admin or ban account deletion was not queued. No automatic retry: queue it again by hand. It is info, so it does not page at night
 - **AccountDeletionNotQueued** - A self-service account deletion was not queued. The stale-deletion sweep queues it again within about 24 hours
+
+#### Subscription alert runbook
+
+Check the invoice or session amount in Stripe before a refund. If the amount is 0, do not refund.
+A completed checkout is not always paid: a delayed method (for example SEPA) can still be processing.
+
+**Find the organization.** The `subscription_id` in the line metadata opens the subscription in Django admin
+(Membership subscriptions). That page links the organization and so its Stripe account.
+`SubscriptionCheckoutWithoutRow` has no `subscription_id`. In Django admin, open the Stripe webhook events.
+Filter by the event type `checkout.session.completed` and the time. The payload holds the `session_id`,
+and the `account` field names the Stripe account.
+
+**A payment without a PaymentIntent, refunded too early.** The refund does not mark the Revel payment.
+A resend of `charge.refunded` does not repair it. For a full refund, do these steps in a Django shell
+(`docker compose exec web python manage.py shell`):
+
+1. Get the `MembershipPayment` by its `stripe_invoice_id`.
+2. Set `stripe_payment_intent_id` and save the payment.
+3. Run `refund_payment(payment, recorded_by=None)` from `events.service.subscription.refunds`.
+
+This marks the payment as refunded. A full refund of the current period also cancels the subscription.
+`refund_payment` does not create a credit note.
+
+**A checkout event that is too old to resend.** Stripe resends an event for 15 days from the Dashboard
+and for 30 days with the CLI (`stripe events resend`). After that, do these steps:
+
+1. In Stripe, get the subscription id (`sub_...`) of the session.
+2. In a Django shell, set `stripe_subscription_id` on the `MembershipSubscription` (`subscription_id`) and save it.
+3. Wait for the nightly reconcile. It activates the subscription and records the latest paid invoice.
+4. Check for older paid invoices in Stripe. The reconcile does not record them.
 
 ---
 

@@ -119,6 +119,12 @@ loki.process "parse_json" {
       previous_status    = "previous_status",
       credit_note_issued = "credit_note_issued",
       subscription_id    = "subscription_id",
+      // Subscription money incidents (#38): Stripe ids, a Revel id and a status enum.
+      // membership_subscription_id comes from session metadata and can hold free text (redacted below).
+      stripe_invoice_id          = "stripe_invoice_id",
+      stripe_subscription_id     = "stripe_subscription_id",
+      membership_subscription_id = "membership_subscription_id",
+      subscription_status        = "subscription_status",
       // Free text (issue #60). Ship it only after the email redaction below.
       error     = "error",
       exception = "exception",
@@ -136,6 +142,13 @@ loki.process "parse_json" {
 
   stage.replace {
     source     = "exception"
+    expression = "([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})"
+    replace    = "[email]"
+  }
+
+  // Session metadata can hold free text when it is not a UUID, so redact it too.
+  stage.replace {
+    source     = "membership_subscription_id"
     expression = "([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})"
     replace    = "[email]"
   }
@@ -178,6 +191,10 @@ loki.process "parse_json" {
       previous_status    = "",
       credit_note_issued = "",
       subscription_id    = "",
+      stripe_invoice_id          = "",
+      stripe_subscription_id     = "",
+      membership_subscription_id = "",
+      subscription_status        = "",
       error             = "",
       exception         = "",
     }

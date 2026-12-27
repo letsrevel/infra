@@ -1,0 +1,114 @@
+# Loki ruler rules for subscription money incidents (infra#38). One event name per incident type
+# (revel-backend events/service/stripe_incidents.py, all logged at ERROR). Loki, not Prometheus:
+# part of the counters increment in Celery tasks, which Prometheus does not scrape.
+# The webhooks run in `web`, the nightly sweep and the reconcile in `celery_default`.
+# A line can repeat (nightly jobs, webhooks), SubscriptionCheckoutWhileTerminal has two sources,
+# and one alert can cover several lines.
+# Keep the event names in sync with the backend.
+groups:
+  - name: revel-subscriptions
+    rules:
+      - alert: SubscriptionPaidWhileTerminal
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_paid_while_terminal$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Member paid an ended subscription: refund in Stripe or restore membership"
+          description: "A Stripe invoice was paid for a cancelled or expired subscription. The member gets no membership. Nothing fixes this automatically. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Choose one of two actions. Refund the payment (payment_intent_id). If the invoice amount is 0, do not refund. If payment_intent_id is empty, first do the steps of SubscriptionPaymentIntentUnresolved. Or, if the member must keep access and is not banned, keep the payment. Then set the organization member record to active in Django admin. Add the record only if there is none. In both cases, check that the Stripe subscription is cancelled."
+
+      - alert: SubscriptionCheckoutPaidButUnlinked
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_checkout_paid_but_unlinked$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Completed checkout has no membership: resend its checkout event in Stripe"
+          description: "A completed subscription Checkout Session is not linked to its subscription after a day. The member usually paid and has no membership. This alert repeats each night until the subscription is linked. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Find the checkout.session.completed event of the session (session_id). Fix the cause of its failed deliveries. Then resend the event to the Revel webhook endpoint. If the event is too old to resend, see ALERTING_SETUP.md. Revel links the subscription (subscription_id) and gives the membership. To refund, link first. Then refund the full payment in Stripe, and Revel cancels the subscription. If the amount is 0, do not refund. A refund without the link does not stop this alert."
+
+      - alert: SubscriptionPaidWhileBlacklisted
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_paid_while_blacklisted$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Blacklisted user has an active subscription: cancel and refund in Stripe"
+          description: "A hard-blacklisted user has an active subscription. Revel grants no membership. This alert repeats each night until the subscription is cancelled, also without a new payment. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Cancel the Stripe subscription (stripe_subscription_id). Then refund each invoice paid after the ban, if its amount is not 0 and it is not refunded."
+
+      - alert: SubscriptionCheckoutWhileTerminal
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_checkout_while_terminal$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Checkout completed on an ended subscription: check the payment in Stripe"
+          description: "A Checkout Session completed for a cancelled or expired subscription. Revel tries to cancel the new Stripe subscription. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Check the payment of the session (session_id) in Stripe. If it is processing, wait, then refund it. If it succeeded, refund it. If the amount is 0, do not refund. Check that the Stripe subscription (stripe_subscription_id) is cancelled."
+
+      - alert: SubscriptionCheckoutWithoutRow
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_checkout_without_row$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Completed checkout matches no subscription: cancel it, check the payment"
+          description: "A completed subscription Checkout Session matches no local subscription. Stripe continues to bill it. Revel grants no membership. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. The line does not name the organization. In Django admin, find the checkout.session.completed event of the session (session_id) in the Stripe webhook events. Its account field names the Stripe account. Cancel the subscription of the session. Check the payment in Stripe. If it is processing, wait, then refund it. If it succeeded, refund it. If the amount is 0, do not refund."
+
+      - alert: SubscriptionPaidWhilePaused
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_paid_while_paused$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Invoice paid on a paused subscription: resume the member or refund in Stripe"
+          description: "An invoice was paid while staff had paused the subscription. Revel records the payment and keeps the pause. In Grafana Explore, read the line metadata. Ask the organization (organization_id) to resume the member or to refund the payment (stripe_invoice_id). If the amount is 0, do not refund. Refund in Stripe only. If the payment has no PaymentIntent in Revel, set it first. A full refund of the current period also cancels the subscription."
+
+      - alert: SubscriptionPaymentIntentUnresolved
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"web|celery_default", level="error"}
+                |~ "^subscription_payment_intent_unresolved$"
+              [15m]
+            )
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Membership payment has no PaymentIntent: set it in a Django shell"
+          description: "Revel recorded a membership payment without a PaymentIntent id. A refund in Stripe cannot mark this payment as refunded. In Grafana Explore, read the line metadata. All Stripe objects are in the Stripe account of the organization. Find the PaymentIntent of the invoice (stripe_invoice_id). Django admin cannot edit this field. In a Django shell, set stripe_payment_intent_id on the MembershipPayment with this stripe_invoice_id. Do this before any refund. Then check all platform_fee fields of the payment together, because they can also be wrong."
