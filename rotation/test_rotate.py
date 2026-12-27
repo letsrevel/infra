@@ -895,9 +895,10 @@ class RollScriptTests(unittest.TestCase):
 
     def test_deploy_recreates_beat_and_telegram_without_their_dependencies(self) -> None:
         text = (Path(__file__).resolve().parent.parent / "deploy-rollout.sh").read_text()
-        for svc in ("beat", "telegram"):
-            self.assertIn(f"docker compose up -d --no-deps --force-recreate {svc}\n", text)
-            self.assertNotIn(f"docker compose up -d --force-recreate {svc}\n", text)
+        # replace_service recreates each service outside ROLLING_SERVICES. tests/test-rollout-changes.sh runs it.
+        self.assertIn("ROLLING_SERVICES=(web celery_default celery_webhooks frontend)\n", text)
+        self.assertIn('docker compose up -d --no-deps --force-recreate "$1"\n', text)
+        self.assertNotIn("docker compose up -d --force-recreate", text)
 
 
 class DeployScriptTextTests(unittest.TestCase):
@@ -915,7 +916,8 @@ class DeployScriptTextTests(unittest.TestCase):
         self.assertIn("container changed during the check; re-run roll", self.text)
 
     def test_deploy_rolls_a_component_that_is_behind_its_local_tag(self) -> None:
-        self.assertIn('component_behind "$IMAGE_BACKEND" web celery_default celery_webhooks beat telegram && backend_changed=1', self.text)
+        self.assertIn("BACKEND_SERVICES=(web celery_default celery_webhooks beat telegram)\n", self.text)
+        self.assertIn('component_behind "$IMAGE_BACKEND" "${BACKEND_SERVICES[@]}" && backend_changed=1', self.text)
         self.assertIn('component_behind "$IMAGE_FRONTEND" frontend && frontend_changed=1', self.text)
         self.assertLess(self.text.index("component_behind \"$IMAGE_BACKEND\""), self.text.index("nothing to deploy"))
 
@@ -2304,6 +2306,32 @@ class RolloutReadinessTests(Base):
                 raise KeyboardInterrupt
 
         return on_roll
+
+    def deploy_refuses(self) -> str:
+        """The names that deploy-rollout.sh deploy refuses on, read from the state that rotate.py wrote."""
+        import subprocess
+        lib = Path(__file__).resolve().parent.parent / "image-diff.sh"
+        res = subprocess.run(["bash", "-c", 'source "$0" && unfinished_rotation', str(lib)], cwd=self.tmp,
+                             capture_output=True, text=True, check=True)
+        return res.stdout.strip()
+
+    @unittest.skipUnless(shutil.which("bash"), "bash needed")
+    def test_deploy_is_refused_from_a_killed_roll_until_the_rollback(self) -> None:
+        kw = dict(maintenance=True, files=[r.DB_CONFIRM_PHRASE])
+        self.assertEqual(self.deploy_refuses(), "")
+        with self.assertRaises(KeyboardInterrupt):  # the database has the new password, the services do not
+            self.make(on_roll=self.kill_on_roll(1), **kw).stage(["DB_PASSWORD"])
+        rot = self.make(maintenance=True)
+        self.assertEqual(rot.step_of("DB_PASSWORD"), "staged")
+        self.assertEqual(self.deploy_refuses(), "DB_PASSWORD")
+        with self.assertRaises(r.RotationError):  # `roll` can ask for a deploy first: no deadlock then
+            self.make(maintenance=True, fail=lambda line: "deploy-rollout.sh roll" in line).rollback("DB_PASSWORD")
+        self.assertEqual(self.env("DB_PASSWORD"), "olddbpass")
+        self.assertEqual(self.deploy_refuses(), "")
+        self.make(maintenance=True).rollback("DB_PASSWORD")
+        self.assertEqual(self.deploy_refuses(), "")
+        self.assertEqual(self.make(**kw).stage(["DB_PASSWORD"]), 0)
+        self.assertEqual(self.deploy_refuses(), "")  # finished: waits for finalize, does not block a deploy
 
     def test_a_stage_stopped_before_its_roll_cannot_be_finalized_until_rolled_back(self) -> None:
         rot = self.make(prompts=["sk_new"], on_roll=self.kill_on_roll(1))

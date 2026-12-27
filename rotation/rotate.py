@@ -428,8 +428,8 @@ class Rotator:
             return
         script = self.base / "deploy-rollout.sh"
         if not script.exists():
-            raise RotationError(f"{script} not found (symlink deploy-rollout.sh, notify-discord.sh and "
-                                "image-diff.sh into this dir)")
+            raise RotationError(f"{script} not found (symlink deploy-rollout.sh, notify-discord.sh, "
+                                "image-diff.sh, config-diff.sh and caddy-reload.sh into this dir)")
         r = self.runner.run([str(script), "roll", *services], stream=True)
         if r.returncode != 0:
             raise RotationError(f"deploy-rollout.sh roll {' '.join(services)} failed (exit {r.returncode})")

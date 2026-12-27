@@ -10,7 +10,10 @@ on:
       - "deploy-rollout.sh"
       - "notify-discord.sh"
       - "image-diff.sh"
-      - "tests/test-deploy-tags.sh"
+      - "config-diff.sh"
+      - "caddy-reload.sh"
+      - "deploy.sh"
+      - "tests/**"
       - "docker-compose.yml"
       - ".github/workflows/rotation.yml"
   push:
@@ -21,7 +24,10 @@ on:
       - "deploy-rollout.sh"
       - "notify-discord.sh"
       - "image-diff.sh"
-      - "tests/test-deploy-tags.sh"
+      - "config-diff.sh"
+      - "caddy-reload.sh"
+      - "deploy.sh"
+      - "tests/**"
       - "docker-compose.yml"
 
 permissions:
@@ -39,7 +45,9 @@ jobs:
         run: python3 -m unittest rotation/test_rotate.py
       - name: Manifest drift check
         run: python3 rotation/rotate.py check
-      - name: shellcheck deploy-rollout.sh
-        run: shellcheck -x deploy-rollout.sh tests/test-deploy-tags.sh
+      - name: shellcheck the deploy scripts
+        run: shellcheck -x deploy-rollout.sh deploy.sh tests/*.sh
       - name: Deploy tag arguments (stubbed docker)
         run: bash tests/test-deploy-tags.sh
+      - name: What a deploy replaces (stubbed docker)
+        run: bash tests/test-rollout-changes.sh

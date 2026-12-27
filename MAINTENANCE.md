@@ -260,7 +260,7 @@ Then:
 
    ```bash
    docker inspect -f '{{.Image}}' "$(docker compose ps -aq web)"                 # image of the current container
-   docker image inspect -f '{{.Id}}' "$(docker compose config --images web)"    # image that a recreate uses
+   docker image inspect -f '{{.Id}}' "$(docker compose config --images web | grep -E '^ghcr\.io/letsrevel/revel:')"   # image that a recreate uses
    ```
 
    If the IDs are different, stop and open an issue. Do not recreate `web`. If they are equal, run `docker compose up -d --no-deps --force-recreate web`, and open an issue.
@@ -293,3 +293,25 @@ docker image ls | grep -E 'caddy|postgis|redis_exporter|blackbox|alloy|clamav'
 ```
 
 Delete the old `backup_*.sql` files once the owner has a copy off the server and the new setup is stable.
+
+## Recreate Caddy after a config change
+
+A deploy never recreates `caddy`. When its compose config changed (its part of `docker-compose.yml`, or any key of `.env`), the deploy prints a `NOT APPLIED` line for caddy. This needs its own window, because all sites are down until the new container listens: expect less than 5 seconds. A test with a one-site config on a laptop took 0.2 seconds; the production config is larger. Certificates stay in the `caddy_data` volume.
+
+1. Silence `CanaryLoginFailed` for the window.
+2. Check that the new container starts with a valid Caddyfile:
+
+   ```bash
+   docker compose run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+   ```
+
+3. Recreate the container:
+
+   ```bash
+   docker compose up -d --no-deps caddy
+   docker compose logs --tail=20 caddy
+   ```
+
+4. Do the three `curl` checks of section 6.
+
+Rollback: restore the previous `docker-compose.yml` or `.env`, and run step 3 again.

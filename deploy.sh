@@ -14,6 +14,9 @@ source "$SCRIPT_DIR/notify-discord.sh"
 # Image-change detection (IMAGE_BACKEND/IMAGE_FRONTEND, image_id).
 # shellcheck source=image-diff.sh
 source "$SCRIPT_DIR/image-diff.sh"
+# Caddy reload that sees a replaced Caddyfile (reload_caddy).
+# shellcheck source=caddy-reload.sh
+source "$SCRIPT_DIR/caddy-reload.sh"
 
 echo -e "${GREEN}Revel Infrastructure Deployment${NC}"
 echo "=================================="
@@ -222,9 +225,8 @@ case $COMMAND in
         # serving the OLD config (no downtime); we finish applying the other
         # configs, then fail the deploy so the problem can't go unnoticed.
         CADDY_RELOAD_FAILED=0
-        if ! docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile; then
+        if ! reload_caddy; then
             CADDY_RELOAD_FAILED=1
-            echo -e "${RED}WARNING: caddy reload failed — old config is still serving. Fix the Caddyfile and re-run.${NC}"
         fi
         # These don't serve user traffic, so a restart is fine to pick up config.
         # Only restart the ones present under the active COMPOSE_PROFILES — on slim

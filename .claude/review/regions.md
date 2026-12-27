@@ -9,7 +9,7 @@
 - debt focus: drift between the three Caddyfiles
 
 ## deploy-lifecycle
-- globs: `docker-compose.yml`, `deploy.sh`, `deploy-rollout.sh`, `image-diff.sh`, `notify-discord.sh`, `safe-reboot.sh`
+- globs: `docker-compose.yml`, `deploy.sh`, `deploy-rollout.sh`, `image-diff.sh`, `config-diff.sh`, `caddy-reload.sh`, `notify-discord.sh`, `safe-reboot.sh`
 - context: `rotation/rotate.py`, `README.md`
 - risk: HIGH
 - tier: opus

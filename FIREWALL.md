@@ -152,7 +152,7 @@ The server accepts all inbound traffic again at once. The firewall object stays,
 
 When the nightly drift workflow opens an issue:
 
-1. Update the `trusted_proxies static` line in `Caddyfile` and `Caddyfile.cloudflare`, and deploy.
+1. Update the `trusted_proxies static` line in `Caddyfile` and `Caddyfile.cloudflare`. Pull the change on the host and run `./deploy-rollout.sh reload-caddy`.
 2. Rebuild the rules file with step 1 above. Set `WITH_CF_V6`, `PORT80_MODE` and `PORT80_V6` to the same values as when you applied the firewall. If you use other values, the new rules drop your IPv6 ranges or your option B choice.
 3. Replace the rules on the live firewall:
 
@@ -162,5 +162,5 @@ When the nightly drift workflow opens an issue:
 
 4. Run the checks in "Verify".
 
-Do step 3 in the same hour as the Caddyfile deploy.
+Do step 3 in the same hour as the Caddyfile reload.
 If Cloudflare adds a range and the firewall does not admit it, requests from that range time out.

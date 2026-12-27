@@ -118,20 +118,39 @@ use_frontend_tag() {
 # deploy writes .env, so it must not run during a rotation: one write would undo
 # the other. Fails at once, like rotate.py, because a rotation holds the lock
 # across its prompts. rotate.py only calls `roll`, which never takes this lock.
+# deploy-rollout.sh also takes it for a deploy without a tag, which rolls services onto .env.
 lock_rotation() {
     if ! command -v flock >/dev/null 2>&1; then
-        echo "flock not found (util-linux), so the tagged deploy cannot check for a running rotation: it stops. Install flock, or set REVEL_TAG in .env by hand and deploy without a tag." >&2
+        echo "flock not found (util-linux), so the deploy cannot check for a running rotation: it stops. Install flock, or set REVEL_TAG in .env by hand and deploy without a tag." >&2
         return 1
     fi
     if ! { mkdir -p rotation && (umask 077 && : >>rotation/state.lock) && exec 9>>rotation/state.lock; } 2>/dev/null; then
-        echo "Cannot open rotation/state.lock for writing (check its owner and mode): the tagged deploy stops." >&2
+        echo "Cannot open rotation/state.lock for writing (check its owner and mode): the deploy stops." >&2
         return 1
     fi
     if ! flock -n 9; then
-        echo "A rotate.py command is running (rotation/state.lock). Run the tagged deploy after it ends." >&2
+        echo "A rotate.py command is running (rotation/state.lock). Run the deploy after it ends." >&2
         exec 9>&-
         return 1
     fi
+}
+
+# unfinished_rotation: print the names (never values) of the secrets for which .env and the
+# live service can differ after a stopped rotate.py command: `pending`, or staged but not rolled
+# and verified (`unrolled`). `rotate.py rollback` resolves both. Not listed:
+# - a finished stage, which waits for `finalize` for days;
+# - `rollback_incomplete`: the live service and .env hold the old value again, only the roll or the
+#   verify failed. A deploy can be the way to repair that, so it must not wait for the rollback;
+# - `idle`, where `unrolled` can still be true after a rollback.
+# Fails when the state file exists but cannot be read.
+unfinished_rotation() {
+    [ -f rotation/state.json ] || return 0
+    python3 -c '
+import json
+with open("rotation/state.json", encoding="utf-8") as f:
+    secrets = json.load(f)["secrets"]
+print(" ".join(sorted(n for n, e in secrets.items() if not e.get("rollback_incomplete") and (
+    e.get("step") == "pending" or (e.get("step") == "staged" and e.get("unrolled"))))))' 2>/dev/null
 }
 
 # save_backend_tag <tag>: write REVEL_TAG=<tag> to ./.env, so that later compose
