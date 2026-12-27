@@ -190,9 +190,18 @@ reset; drift web; echo new >state/image-be-new; before=$(cat .env); mkdir -p rot
 check "interrupted rotation: refused before the pull" "$RC/$ROLLED/$(calls 'compose pull')" "1//0"
 check "interrupted rotation: .env unchanged" "$(cat .env)" "$before"
 has "interrupted rotation: names the recovery" "rotation/rotate.py rollback <name>"
+has "interrupted rotation: names the secret" "(DB_PASSWORD)"
 run roll web
 check "interrupted rotation: rotate.py can still roll" "$RC/$ROLLED" "0/web "
-echo '{"secrets": {"DB_PASSWORD": {"step": "staged"}}}' >rotation/state.json; echo old >state/image-be-new; run deploy
+for e in '"unrolled": true' '"unrolled": false, "rollback_incomplete": true'; do
+    echo "{\"secrets\": {\"DB_PASSWORD\": {\"step\": \"staged\", $e}}}" >rotation/state.json; run deploy 3.3.0
+    check "staged with $e: refused before the pull" "$RC/$ROLLED/$(calls 'compose pull')" "1//0"
+done
+echo '{"secrets": {"DB_PASSWORD": {"step": "idle", "unrolled": true}}}' >rotation/state.json; run deploy
+check "rolled back rotation: not refused" "$RC/$ROLLED" "0/$ALL_BE"
+echo broken >rotation/state.json; run deploy
+check "unreadable state: warns, not refused" "$RC/$(grep -c 'cannot read rotation/state.json' <<<"$OUT")" "0/1"
+echo '{"secrets": {"DB_PASSWORD": {"step": "staged", "unrolled": false, "rollback_incomplete": false}}}' >rotation/state.json; echo old >state/image-be-new; run deploy
 check "finished rotation: config roll" "$ROLLED" "web "
 rm rotation/state.json
 

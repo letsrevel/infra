@@ -2307,6 +2307,29 @@ class RolloutReadinessTests(Base):
 
         return on_roll
 
+    def deploy_refuses(self) -> str:
+        """The names that deploy-rollout.sh deploy refuses on, read from the state that rotate.py wrote."""
+        import subprocess
+        lib = Path(__file__).resolve().parent.parent / "image-diff.sh"
+        res = subprocess.run(["bash", "-c", 'source "$0" && unfinished_rotation', str(lib)], cwd=self.tmp,
+                             capture_output=True, text=True, check=True)
+        return res.stdout.strip()
+
+    @unittest.skipUnless(shutil.which("bash"), "bash needed")
+    def test_deploy_is_refused_from_a_killed_roll_until_the_rollback(self) -> None:
+        kw = dict(maintenance=True, files=[r.DB_CONFIRM_PHRASE])
+        self.assertEqual(self.deploy_refuses(), "")
+        with self.assertRaises(KeyboardInterrupt):  # the database has the new password, the services do not
+            self.make(on_roll=self.kill_on_roll(1), **kw).stage(["DB_PASSWORD"])
+        rot = self.make(maintenance=True)
+        self.assertEqual(rot.step_of("DB_PASSWORD"), "staged")
+        self.assertEqual(self.deploy_refuses(), "DB_PASSWORD")
+        rot.rollback("DB_PASSWORD")
+        self.assertEqual(self.env("DB_PASSWORD"), "olddbpass")
+        self.assertEqual(self.deploy_refuses(), "")
+        self.assertEqual(self.make(**kw).stage(["DB_PASSWORD"]), 0)
+        self.assertEqual(self.deploy_refuses(), "")  # finished: waits for finalize, does not block a deploy
+
     def test_a_stage_stopped_before_its_roll_cannot_be_finalized_until_rolled_back(self) -> None:
         rot = self.make(prompts=["sk_new"], on_roll=self.kill_on_roll(1))
         with self.assertRaises(KeyboardInterrupt):  # saved as staged, killed before the services ran it

@@ -52,7 +52,8 @@ caddyfile_state() {
 
 # reload_caddy: graceful reload from the Caddyfile that is on the host now. Non-zero, with a
 # message, when any step fails: Caddy then keeps serving the previous config.
-# One reload at a time (flock on this file): two of them share the copy and the record.
+# One reload at a time: two of them share the copy and the record. The lock file is not tracked
+# in git, so a `git pull` does not replace it.
 reload_caddy() {
     if ! command -v flock >/dev/null 2>&1; then
         echo -e "${YELLOW:-}WARNING: flock not found: do not run two Caddy reloads at the same time.${NC:-}"
@@ -65,7 +66,7 @@ reload_caddy() {
             exit 1
         fi
         _reload_caddy
-    ) 8<"${BASH_SOURCE[0]}"
+    ) 8>>.caddy-reload.lock
 }
 
 _reload_caddy() {
