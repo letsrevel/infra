@@ -205,7 +205,7 @@ deploy() {
     unfinished=$(unfinished_rotation) ||
         echo -e "${YELLOW}WARNING: cannot read rotation/state.json: an interrupted rotate.py command is not detected.${NC}"
     if [ -n "$unfinished" ]; then
-        echo -e "${RED}A rotate.py command did not finish ($unfinished): the services and .env can hold different secrets. Run 'python3 rotation/rotate.py status', then 'python3 rotation/rotate.py rollback <name>' for each of them, and deploy again.${NC}" >&2
+        echo -e "${RED}A rotate.py command did not finish ($unfinished): the services and .env can hold different secrets. Run 'python3 rotation/rotate.py status', then 'python3 rotation/rotate.py rollback <name>' for each of them ('rollback aws' or 'rollback apple_wallet' for a member of that bundle), and deploy again.${NC}" >&2
         return 1
     fi
     local svc
