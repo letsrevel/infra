@@ -188,7 +188,7 @@ www.letsrevel.io {
 		# (net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin, reproduced against
 		# prod). In-handle ops run later in the chain and win, the same
 		# pattern as the embed loaders above.
-		@shareable_asset path /og-*.png /logo* /favicon* /apple-touch-icon* /revel-email-logo*
+		@shareable_asset path /og-*.png /logo* /favicon* /apple-touch-icon* /revel-email-logo* /images/wallet/*
 		header @shareable_asset Cross-Origin-Resource-Policy "cross-origin"
 	}
 
