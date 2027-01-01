@@ -121,7 +121,8 @@ def run_rollout(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[
     """Starts the rollout once and follows it to the end. `run(script, stream=...)` runs on the host.
 
     Returns ("done", exit code), ("busy", None): another rollout holds the lock, ("lost", None): no
-    connection to read the result, or ("unknown", None): the host has no result to give.
+    connection to read the result, ("gone", None): it ended with no result, or ("unknown", None): the
+    host has no result to give.
     """
     script, lost, drops, unclear = launch_script(cmd, run_id), 0, 0, 0
     while True:
@@ -160,6 +161,8 @@ def read_state(run: Callable[..., Any], run_id: str) -> Optional[str]:
 def _result(state: str) -> tuple[str, Optional[int]]:
     if state == "rc busy":
         return "busy", None
+    if state == "gone":
+        return "gone", None
     if state.startswith("rc ") and state[3:].isdigit():
         return "done", int(state[3:])
     return "unknown", None
@@ -175,8 +178,8 @@ def stop_rollout(run: Callable[..., Any], run_id: str) -> str:
     return word if word in ("stopped", "ended", "gone") else "running"
 
 
-def _hint(cmd: str, run_id: str, demo: bool, where: str, dead: bool) -> str:
-    return (f"The rollout did not finish here. It may have stopped part way{'' if dead else ', or still run'}, "
+def _hint(cmd: str, run_id: str, demo: bool, where: str, over: bool) -> str:
+    return (f"The rollout did not finish here. It may have stopped part way{'' if over else ', or still run'}, "
             "and the services can be on mixed versions. To recover:\n"
             f"  1. revelctl status{' --demo' if demo else ''}\n"
             f"  2. on the host ({where}): cat {log_path(run_id)}\n"
@@ -191,16 +194,17 @@ def roll_out(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[[fl
     def say(msg: str) -> None:
         print(msg, file=sys.stderr)
 
-    dead = False  # Ctrl-C found no process and no result
+    over, ctrl_c = False, False  # over: no rollout process is left
     try:
         status, rc = run_rollout(run, cmd, run_id, sleep, say)
     except KeyboardInterrupt:
+        ctrl_c = True
         log, word = log_path(run_id), stop_rollout(run, run_id)
         say({"stopped": "The rollout on the host stopped.",
              "ended": f"The rollout on the host had already ended, log: {log}",
              "gone": f"The rollout on the host does not run and left no result, log: {log}",
              "running": f"The rollout on the host is still running, log: {log}"}[word])
-        status, rc, dead = "ctrl-c", None, word == "gone"
+        status, rc, over = "ctrl-c", None, word != "running"
         if word == "ended":  # it has a real result: record that one
             try:
                 status, rc = _result(read_state(run, run_id) or "")
@@ -208,13 +212,15 @@ def roll_out(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[[fl
                 pass
             if status == "unknown":
                 status = "ctrl-c"
+        elif word == "gone":
+            status = "gone"
     if status == "done":
         return rc, "", 0
     if status == "busy":
         say("Another rollout runs on the host. This one did not start.")
         return None, "aborted: rollout already running", 1
-    if status == "unknown":
+    if status == "unknown" or (status == "gone" and not ctrl_c):
         say("The host gives no result for this rollout.")
-    say(_hint(cmd, run_id, demo, where, dead))
-    result = "unknown" if dead or status == "unknown" else "interrupted"
-    return None, result, 130 if status == "ctrl-c" else SSH_LOST
+    say(_hint(cmd, run_id, demo, where, over or status == "gone"))
+    result = "unknown" if status in ("unknown", "gone") else "interrupted"
+    return None, result, 130 if ctrl_c else SSH_LOST

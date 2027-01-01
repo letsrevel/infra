@@ -156,6 +156,7 @@ class FlowTests(Base):
         code, _, result = self.deploy(("rollout-state", R(0, "gone\n")))
         self.assertEqual((code, result), (255, "unknown"))
         self.assertIn("gives no result", self.err)
+        self.assertNotIn("or still run", self.err)
 
     def test_busy_host_is_not_a_rollout(self):
         code, runner, result = self.deploy(("rollout-state", R(0, "rc busy\n")))
@@ -169,6 +170,7 @@ class FlowTests(Base):
                 code, runner, result = self.deploy(("rollout-launch", stops), ("rollout-stop", answer))
                 self.assertEqual((code, result), (130, "interrupted"))
                 self.assertIn(f"The rollout on the host {text}", self.err)
+                self.assertEqual("or still run" in self.err, "still running" in text)
                 self.assertEqual(len(runner.find("rollout-stop")), 1)
 
     def test_ctrl_c_while_reconnecting_also_stops_the_rollout(self):
