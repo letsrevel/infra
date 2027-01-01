@@ -535,7 +535,7 @@ def run_deploy(ctx: Ctx, args: argparse.Namespace, record: dict, before: dict, p
         return code
     if rc != 0:
         record["result"] = f"rollout failed (exit {rc})"
-    stopped = False  # Ctrl-C after the rollout: still write the history line, but no prune
+    stopped = code == 130  # Ctrl-C after the rollout: still write the history line, but no prune
     try:
         after = collect_services(ctx)
     except KeyboardInterrupt:

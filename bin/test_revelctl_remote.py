@@ -136,9 +136,10 @@ class FlowTests(Base):
         for state, want in (("rc 0", (0, "ok")), ("rc 3", (3, "rollout failed (exit 3)")),
                             ("rc busy", (1, "aborted: rollout already running"))):
             with self.subTest(state=state):
-                code, _, result = self.deploy(("rollout-launch", stops), ("rollout-stop", R(0, "ended\n")),
+                code, runner, result = self.deploy(("rollout-launch", stops), ("rollout-stop", R(0, "ended\n")),
                                               ("rollout-state", R(0, state + "\n")))
                 self.assertEqual((code, result), want, self.err)
+                self.assertFalse(runner.find("docker image ls"), "no prune after Ctrl-C")
 
     def test_the_history_line_is_written_again_after_a_lost_connection(self):
         code, runner = self.go(DEPLOY, extra=[("migrate --check", R(0)), ("grep -qxF", R(0)),
@@ -367,6 +368,15 @@ class ShellTests(unittest.TestCase):
         kept = sorted(p.stem for p in logs.glob("*.log"))
         self.assertEqual(kept, [f"old{i:02}" for i in range(6, 15)] + ["r1"])
         self.assertFalse((logs / "old00.rc").exists())
+
+    def test_the_current_log_is_kept_when_older_logs_have_later_times(self):
+        logs = self.old_logs()
+        for path in logs.iterdir():
+            os.utime(path, (2**31 - 100, 2**31 - 100))  # the clock went back
+        self.sh(remote.launch_script("true", "r1"))
+        self.assertTrue((logs / "r1.log").exists())
+        self.assertEqual(self.state(), "rc 0")
+        self.assertEqual(len(list(logs.glob("*.log"))), remote.KEEP_LOGS)
 
     def test_a_refused_launch_removes_no_log(self):
         self.start("touch up; while [ ! -f go ]; do sleep 0.1; done")

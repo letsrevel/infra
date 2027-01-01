@@ -39,14 +39,14 @@ exec 9>>"${b%/*}/lock"
 if flock -n 9; then
   cat /proc/sys/kernel/random/boot_id >"$b.boot" 2>/dev/null
   echo $$ >"$b.tmp" && mv "$b.tmp" "$b.pid"
-  ls -t "${b%/*}"/*.log | tail -n +@PRUNE@ | while read -r f; do rm -f "${f%.log}".*; done
+  ls -t "${b%/*}"/*.log | grep -vxF "$b.log" | tail -n +@PRUNE@ | while read -r f; do rm -f "${f%.log}".*; done
   sh -c "$2" >>"$b.log" 2>&1 9>&-
   r=$?
 else
   r=busy
 fi
 echo "$r" >"$b.tmp" && mv "$b.tmp" "$b.rc"
-""".replace("@PRUNE@", str(KEEP_LOGS + 1))
+""".replace("@PRUNE@", str(KEEP_LOGS))  # the others: the current log always stays
 
 
 def _script(mark: str, run_id: str, body: str) -> str:
@@ -189,8 +189,9 @@ def _hint(cmd: str, run_id: str, demo: bool, where: str, over: bool) -> str:
 
 def roll_out(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[[float], None], *,
              demo: bool, where: str) -> tuple[Optional[int], str, int]:
-    """run_rollout with the messages. Returns (rollout exit code, "", 0), or, when there is no exit
-    code, (None, result for the history, exit code of revelctl). Ctrl-C also stops the rollout."""
+    """run_rollout with the messages. Returns (rollout exit code, "", 0, or 130 after a Ctrl-C), or, when
+    there is no exit code, (None, result for the history, exit code of revelctl). Ctrl-C also stops the
+    rollout."""
     def say(msg: str) -> None:
         print(msg, file=sys.stderr)
 
@@ -215,7 +216,7 @@ def roll_out(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[[fl
         elif word == "gone":
             status = "gone"
     if status == "done":
-        return rc, "", 0
+        return rc, "", 130 if ctrl_c else 0
     if status == "busy":
         say("Another rollout runs on the host. This one did not start.")
         return None, "aborted: rollout already running", 1
