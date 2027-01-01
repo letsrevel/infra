@@ -32,6 +32,7 @@ certs/*
 .state.json.tmp.*
 __pycache__/
 deploy-history.jsonl
+rollout-logs/
 .caddy-reload.lock
 
 # Gauntlet agent memory (local only)

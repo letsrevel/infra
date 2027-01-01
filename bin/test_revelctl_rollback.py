@@ -101,7 +101,7 @@ class RB(base.Base):
                 contextlib.redirect_stderr(io.StringIO()) as err:
             code = rc.main(argv, runner=runner, registry=registry or FakeRegistry(), backup_root=self.tmp.name,
                            input_fn=lambda _p: answer, is_tty=lambda: tty, which=lambda _n: "/usr/bin/pg_restore",
-                           fetch_text=fetch)
+                           fetch_text=fetch, sleep=lambda _s: None)
         self.out, self.err = out.getvalue(), err.getvalue()
         return code, runner
 
@@ -225,7 +225,7 @@ class TargetTests(RB):
     def test_be_flag_skips_history(self):
         code, runner = self.go(["rollback", "--be", "v3.0.0", "--yes"])
         self.assertEqual(code, 0, self.err)
-        self.assertFalse(runner.find("tail"))
+        self.assertFalse(runner.find("tail -n 1000"))
         self.assertIn("Rollback: target from --be", self.out)
         self.assertEqual(self.history_record(runner)["fe"], None)
 
@@ -464,7 +464,7 @@ class SuccessTests(RB):
 
     def test_interrupted_hint_shows_the_same_command(self):
         code, runner = self.go(["rollback", "--be", "3.1.0", "--yes"], changelog=CLEAN_CHANGELOG,
-                               rules=[("./deploy-rollout.sh deploy", R(255))] + ok_rules())
+                               rules=[("rollout-", R(255))] + ok_rules())
         self.assertEqual(code, 255)
         self.assertIn("REVEL_SKIP_POST_DEPLOY=1 ./deploy-rollout.sh deploy 3.1.0", self.err)
         self.assertEqual(self.history_record(runner)["result"], "interrupted")
