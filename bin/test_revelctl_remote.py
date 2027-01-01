@@ -87,6 +87,22 @@ class FlowTests(Base):
         code, _, result = self.deploy(("rollout-state", [*drops, R(0, "rc 0\n")]))
         self.assertEqual((code, result), (0, "ok"), self.err)
 
+    def test_a_known_result_is_kept_at_the_limit_of_drops(self):
+        code, runner, result = self.deploy(("rollout-launch", LOST), ("rollout-follow", LOST),
+                                           ("rollout-state", R(0, "rc 0\n")))
+        self.assertEqual((code, result), (0, "ok"), self.err)
+        self.assertEqual(len(runner.find("rollout-follow")), remote.MAX_DROPS)
+
+    def test_a_dropped_follow_shows_the_log_of_a_dead_rollout(self):
+        code, runner, result = self.deploy(("rollout-launch", LOST), ("rollout-state", R(0, "gone\n")))
+        self.assertEqual((code, result), (255, "unknown"))
+        self.assertEqual(len(runner.find("rollout-follow")), 1)
+
+    def test_ctrl_c_during_the_history_retries_prints_the_line(self):
+        self.go(DEPLOY, extra=[("migrate --check", R(0)), ("grep -qxF", stops),
+                               (">> deploy-history.jsonl", R(255))])
+        self.assertIn("by hand", self.err)
+
     def test_ctrl_c_after_the_end_records_the_real_result(self):
         for state, want in (("rc 0", (0, "ok")), ("rc 3", (3, "rollout failed (exit 3)")),
                             ("rc busy", (1, "aborted: rollout already running"))):
@@ -99,7 +115,8 @@ class FlowTests(Base):
         code, runner = self.go(DEPLOY, extra=[("migrate --check", R(0)), ("grep -qxF", R(0)),
                                               (">> deploy-history.jsonl", R(255))])
         self.assertEqual(code, 0, self.err)
-        self.assertEqual(len(runner.find("grep -qxF")), 1)
+        (retry,) = runner.find("grep -qxF")
+        self.assertIn("cd infra && { grep -qxF", retry[-1])
         self.assertNotIn("by hand", self.err)
 
     def test_a_history_line_that_cannot_be_written_is_printed(self):
@@ -118,7 +135,8 @@ class FlowTests(Base):
 
     def test_ctrl_c_stops_the_rollout_and_says_what_happened(self):
         for answer, text in ((R(0, "stopped\n"), "stopped."), (R(0, "running\n"), "is still running, log:"),
-                             (R(255), "is still running, log:"), (R(0, "unknown\n"), "is still running, log:")):
+                             (R(255), "is still running, log:"), (R(0, "unknown\n"), "is still running, log:"),
+                             (R(0, "gone\n"), "does not run and left no result")):
             with self.subTest(answer=answer):
                 code, runner, result = self.deploy(("rollout-launch", stops), ("rollout-stop", answer))
                 self.assertEqual((code, result), (130, "interrupted"))
@@ -294,7 +312,7 @@ class ShellTests(unittest.TestCase):
         (logs / "r1.pid").write_text(str(other.pid))
         (logs / "r1.boot").write_text("the-boot-before\n")
         self.assertEqual(self.state(), "gone")
-        self.assertEqual(self.sh(remote.stop_script("r1")).stdout.strip(), "unknown")
+        self.assertEqual(self.sh(remote.stop_script("r1")).stdout.strip(), "gone")
         self.assertIsNone(other.poll())
 
     def old_logs(self):

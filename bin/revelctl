@@ -408,12 +408,17 @@ def check_target_migrations(ctx: Ctx, be: str) -> str:
 def write_history(ctx: Ctx, record: dict) -> None:
     line = json.dumps(record, separators=(",", ":"))
     append = f"printf '%s\\n' {shlex.quote(line)} >> {HISTORY_FILE}"
-    res = rrun(ctx, append)
-    for _ in range(3):  # only after a lost connection; the line can have arrived, so look first
-        if res.returncode != remote.SSH_LOST:
-            break
-        ctx.sleep(remote.LOST_WAIT)
-        res = rrun(ctx, f"grep -qxF {shlex.quote(line)} {HISTORY_FILE} 2>/dev/null || {append}")
+    # Braces: without them, a failed `cd` would run the append in the wrong directory.
+    again = f"{{ grep -qxF {shlex.quote(line)} {HISTORY_FILE} 2>/dev/null || {append}; }}"
+    try:
+        res = rrun(ctx, append)
+        for _ in range(3):  # only after a lost connection; the line can have arrived, so look first
+            if res.returncode != remote.SSH_LOST:
+                break
+            ctx.sleep(remote.LOST_WAIT)
+            res = rrun(ctx, again)
+    except KeyboardInterrupt:
+        res = Result(130)
     if res.returncode != 0:
         print(f"Warning: could not write {HISTORY_FILE} on the host. Add this line to it by hand:\n{line}",
               file=sys.stderr)

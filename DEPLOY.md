@@ -56,7 +56,7 @@ It then runs `migrate --check` for the version tag of the running `web` image in
 9. It adds one line to `deploy-history.jsonl` on the host.
 10. After a successful rollout, it removes old application images (see "Images kept for rollback").
 
-The exit code is the exit code of the rollout. It is 130 after Ctrl-C, 255 when there is no result from the host, and 1 when another rollout already runs.
+The exit code is the exit code of the rollout. It is 130 after Ctrl-C (when the rollout had already ended, its result counts instead), 255 when there is no result from the host, and 1 when another rollout already runs.
 
 ### A lost connection
 

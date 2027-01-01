@@ -108,7 +108,7 @@ def stop_script(run_id: str) -> str:
 while [ ! -f "$b.pid" ] && [ ! -f "$b.rc" ] && [ "$i" -lt {START_WAIT} ]; do sleep 1; i=$((i+1)); done
 if [ -f "$b.rc" ]; then echo ended; exit 0; fi
 [ -f "$b.pid" ] || {{ echo unknown; exit 0; }}
-alive || {{ echo unknown; exit 0; }}
+alive || {{ if [ -f "$b.rc" ]; then echo ended; else echo gone; fi; exit 0; }}
 kill -s TERM -- "-$(cat "$b.pid")" 2>/dev/null
 i=0
 while alive && [ "$i" -lt {STOP_WAIT} ]; do sleep 1; i=$((i+1)); done
@@ -141,10 +141,10 @@ def run_rollout(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[
             if unclear >= UNCLEAR_TRIES:
                 return "unknown", None
             sleep(UNCLEAR_WAIT)
-        elif state == "running" or (dropped and state.startswith("rc ")):  # follow again: the log is not shown yet
-            drops += 1
+        elif state == "running" or (dropped and (state == "gone" or state.startswith("rc "))):
+            drops += 1  # follow again: the log is not shown to the end yet
             if drops > MAX_DROPS:
-                return "lost", None
+                return ("lost", None) if state == "running" else _result(state)
             say("The connection to the rollout dropped. Reading it again...")
             sleep(LOST_WAIT)
         else:
@@ -166,13 +166,13 @@ def _result(state: str) -> tuple[str, Optional[int]]:
 
 
 def stop_rollout(run: Callable[..., Any], run_id: str) -> str:
-    """"stopped", "ended" (it had finished), or "running" for everything that is not sure."""
+    """"stopped", "ended" (it had finished), "gone" (no process, no result), or "running" when not sure."""
     try:
         res = run(stop_script(run_id))
     except KeyboardInterrupt:
         return "running"
     word = res.stdout.strip() if res.returncode == 0 else ""
-    return word if word in ("stopped", "ended") else "running"
+    return word if word in ("stopped", "ended", "gone") else "running"
 
 
 def _hint(cmd: str, run_id: str, demo: bool, where: str) -> str:
@@ -197,6 +197,7 @@ def roll_out(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[[fl
         log, word = log_path(run_id), stop_rollout(run, run_id)
         say({"stopped": "The rollout on the host stopped.",
              "ended": f"The rollout on the host had already ended, log: {log}",
+             "gone": f"The rollout on the host does not run and left no result, log: {log}",
              "running": f"The rollout on the host is still running, log: {log}"}[word])
         status, rc = "ctrl-c", None
         if word == "ended":  # it has a real result: record that one
