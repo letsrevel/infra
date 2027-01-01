@@ -16,6 +16,8 @@ KEEP_LOGS = 10
 LOST_TRIES, LOST_WAIT = 20, 15  # reconnects after a lost connection, seconds between them
 UNCLEAR_TRIES, UNCLEAR_WAIT = 4, 10  # looks for a rollout that shows no sign of life yet
 STOP_WAIT = 15  # seconds for the rollout to end after TERM
+START_WAIT = 5  # seconds that a stop waits for a rollout that is still starting
+MAX_DROPS = 100  # lost follows in total, each with the host still reachable
 
 
 def ssh_argv(host: str, cmd: str, alive_count: int = 4) -> list[str]:
@@ -35,20 +37,24 @@ _JOB = """trap : TERM INT HUP
 b=$1
 exec 9>>"${b%/*}/lock"
 if flock -n 9; then
+  cat /proc/sys/kernel/random/boot_id >"$b.boot" 2>/dev/null
   echo $$ >"$b.pid"
+  ls -t "${b%/*}"/*.log | tail -n +@PRUNE@ | while read -r f; do rm -f "${f%.log}".*; done
   sh -c "$2" >>"$b.log" 2>&1 9>&-
   r=$?
 else
   r=busy
 fi
 echo "$r" >"$b.tmp" && mv "$b.tmp" "$b.rc"
-"""
+""".replace("@PRUNE@", str(KEEP_LOGS + 1))
 
 
 def _script(mark: str, run_id: str, body: str) -> str:
     # Braces: `cd <path> && {...}` runs nothing when the cd fails.
     return (f"{{ : rollout-{mark}\nb={LOG_DIR}/{run_id}\n"
-            'alive() { [ -f "$b.pid" ] && kill -s 0 -- "-$(cat "$b.pid")" 2>/dev/null; }\n'
+            # The boot id: after a reboot, the saved pid can belong to another process.
+            'alive() { [ -f "$b.pid" ] && [ "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" = '
+            '"$(cat "$b.boot" 2>/dev/null)" ] && kill -s 0 -- "-$(cat "$b.pid")" 2>/dev/null; }\n'
             f"{body}}}")
 
 
@@ -76,7 +82,6 @@ def follow_script(run_id: str) -> str:
 def launch_script(cmd: str, run_id: str) -> str:
     """Creates the log (mode 600) first, starts the detached rollout, then follows it."""
     body = (f"mkdir -p {LOG_DIR} && (umask 077; : >\"$b.log\") || exit 1\n"
-            f"ls -t {LOG_DIR}/*.log | tail -n +{KEEP_LOGS + 1} | while read -r f; do rm -f \"${{f%.log}}\".*; done\n"
             "if command -v flock >/dev/null && command -v setsid >/dev/null; then\n"
             f"  setsid sh -c {shlex.quote(_JOB)} rollout \"$b\" {shlex.quote(cmd)} </dev/null >/dev/null 2>&1 &\n"
             "else\n"
@@ -99,8 +104,11 @@ fi
 
 def stop_script(run_id: str) -> str:
     """TERM to the rollout's process group. Says `stopped` only when the group is gone."""
-    return _script("stop", run_id, f"""if [ -f "$b.rc" ]; then echo ended; exit 0; fi
+    return _script("stop", run_id, f"""i=0
+while [ ! -f "$b.pid" ] && [ ! -f "$b.rc" ] && [ "$i" -lt {START_WAIT} ]; do sleep 1; i=$((i+1)); done
+if [ -f "$b.rc" ]; then echo ended; exit 0; fi
 [ -f "$b.pid" ] || {{ echo unknown; exit 0; }}
+alive || {{ echo unknown; exit 0; }}
 kill -s TERM -- "-$(cat "$b.pid")" 2>/dev/null
 i=0
 while alive && [ "$i" -lt {STOP_WAIT} ]; do sleep 1; i=$((i+1)); done
@@ -115,31 +123,46 @@ def run_rollout(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[
     Returns ("done", exit code), ("busy", None): another rollout holds the lock, ("lost", None): no
     connection to read the result, or ("unknown", None): the host has no result to give.
     """
-    script, lost, unclear = launch_script(cmd, run_id), 0, 0
+    script, lost, drops, unclear = launch_script(cmd, run_id), 0, 0, 0
     while True:
-        followed = run(script, stream=True).returncode
+        dropped = run(script, stream=True).returncode == SSH_LOST
         script = follow_script(run_id)
-        state = None
-        if followed != SSH_LOST:
-            res = run(state_script(run_id))
-            state = res.stdout.strip() if res.returncode == 0 else None
-        if state is None or state == "running":
+        state = read_state(run, run_id)
+        if state is None:
             lost += 1
             if lost > LOST_TRIES:
                 return "lost", None
-            say(f"No connection to the rollout. Reading it again in {LOST_WAIT} s ({lost}/{LOST_TRIES})...")
+            say(f"No connection to the host. Trying again in {LOST_WAIT} s ({lost}/{LOST_TRIES})...")
             sleep(LOST_WAIT)
-        elif state in ("nolog", "starting"):
+            continue
+        lost = 0
+        if state in ("nolog", "starting"):
             unclear += 1
             if unclear >= UNCLEAR_TRIES:
                 return "unknown", None
             sleep(UNCLEAR_WAIT)
-        elif state == "rc busy":
-            return "busy", None
-        elif state.startswith("rc ") and state[3:].isdigit():
-            return "done", int(state[3:])
+        elif state == "running" or (dropped and state.startswith("rc ")):  # follow again: the log is not shown yet
+            drops += 1
+            if drops > MAX_DROPS:
+                return "lost", None
+            say("The connection to the rollout dropped. Reading it again...")
+            sleep(LOST_WAIT)
         else:
-            return "unknown", None
+            return _result(state)
+
+
+def read_state(run: Callable[..., Any], run_id: str) -> Optional[str]:
+    """The word of `state_script`, or None when the host cannot be read."""
+    res = run(state_script(run_id))
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+def _result(state: str) -> tuple[str, Optional[int]]:
+    if state == "rc busy":
+        return "busy", None
+    if state.startswith("rc ") and state[3:].isdigit():
+        return "done", int(state[3:])
+    return "unknown", None
 
 
 def stop_rollout(run: Callable[..., Any], run_id: str) -> str:
@@ -157,7 +180,8 @@ def _hint(cmd: str, run_id: str, demo: bool, where: str) -> str:
             "can be on mixed versions. To recover:\n"
             f"  1. revelctl status{' --demo' if demo else ''}\n"
             f"  2. on the host ({where}): cat {log_path(run_id)}\n"
-            f"  3. only when no rollout runs, on the host: {cmd}")
+            f"  3. on the host, check that no rollout runs: flock -n {LOG_DIR}/lock true && echo free\n"
+            f"  4. only when it prints `free`, on the host: {cmd}")
 
 
 def roll_out(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[[float], None], *,
@@ -170,11 +194,18 @@ def roll_out(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[[fl
     try:
         status, rc = run_rollout(run, cmd, run_id, sleep, say)
     except KeyboardInterrupt:
-        log = log_path(run_id)
+        log, word = log_path(run_id), stop_rollout(run, run_id)
         say({"stopped": "The rollout on the host stopped.",
              "ended": f"The rollout on the host had already ended, log: {log}",
-             "running": f"The rollout on the host is still running, log: {log}"}[stop_rollout(run, run_id)])
+             "running": f"The rollout on the host is still running, log: {log}"}[word])
         status, rc = "ctrl-c", None
+        if word == "ended":  # it has a real result: record that one
+            try:
+                status, rc = _result(read_state(run, run_id) or "")
+            except KeyboardInterrupt:
+                pass
+            if status == "unknown":
+                status = "ctrl-c"
     if status == "done":
         return rc, "", 0
     if status == "busy":

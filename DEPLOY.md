@@ -63,15 +63,16 @@ The exit code is the exit code of the rollout. It is 130 after Ctrl-C, 255 when 
 The rollout does not depend on your connection. On the host it writes to `rollout-logs/<run-id>.log` in the infra directory and holds the lock `rollout-logs/lock`. The host keeps the last 10 logs (mode 600). It needs `flock` and `setsid` (util-linux).
 
 - `revelctl` sends a keepalive on each `ssh` call. A dead connection ends after about 60 seconds (about 5 minutes for the backup streams). A step that prints nothing does not end it. With connection multiplexing, the values of the connection that opened first apply.
-- After a lost connection, `revelctl` connects again, shows the log from the start and waits for the end. It tries 20 times, 15 seconds apart. It never starts the rollout a second time. Then the history line and the image prune follow as usual.
+- After a lost connection, `revelctl` connects again, shows the log from the start and waits for the end. It gives up after 20 tries in a row that do not reach the host, 15 seconds apart. It never starts the rollout a second time. Then the history line and the image prune follow as usual.
 - A second rollout does not start while one holds the lock. A `./deploy-rollout.sh` that you start by hand on the host does not take this lock.
 - Ctrl-C stops the rollout on the host (`TERM` to its processes). `revelctl` then says whether it stopped or still runs. A stopped rollout can leave the services on mixed versions.
 
-When `revelctl` has no result (no connection, or the rollout ended without an exit code, for example after a host reboot), it writes `interrupted` or `unknown` to the history. To recover:
+When `revelctl` has no result (no connection, or the rollout ended without an exit code, for example after a host reboot), it writes `interrupted` or `unknown` to the history. Without a connection that write can fail too: `revelctl` then prints the line, so that you can add it by hand. To recover:
 
 1. Run `revelctl status [--demo]`.
 2. On the host, read `rollout-logs/<run-id>.log`.
-3. When no rollout runs, run `./deploy-rollout.sh deploy <be> [<fe>]` again on the host.
+3. On the host, run `flock -n rollout-logs/lock true && echo free`. Continue only when it prints `free`.
+4. On the host, run the command that `revelctl` printed: `./deploy-rollout.sh deploy <be> [<fe>]`. After a rollback it starts with `REVEL_SKIP_POST_DEPLOY=1`: keep that.
 
 See "What a deploy replaces" for the services that the script rolls.
 
@@ -257,7 +258,7 @@ To remove dangling images by hand, see `docker image prune -f` in [MAINTENANCE.m
 ## Tests
 
 ```bash
-python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
+python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py bin/test_revelctl_remote.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
 bash tests/test-deploy-tags.sh             # deploy-rollout.sh tag arguments and the post-deploy skip, with docker stubbed
 bash tests/test-rollout-changes.sh         # what a deploy replaces, the Caddy reload and the docker-rollout pin, with docker stubbed
 ```

@@ -69,11 +69,42 @@ class FlowTests(Base):
         self.assertEqual((code, result), (255, "interrupted"))
         self.assertEqual(self.launches(runner), 1)
         self.assertEqual(len(runner.find("rollout-follow")), remote.LOST_TRIES)
-        self.assertIn("only when no rollout runs", self.err)
+        self.assertIn("only when it prints `free`", self.err)
         self.assertIn("mixed versions", self.err)
         self.assertIn("revelctl status", self.err)
         self.assertRegex(self.err, r"cat rollout-logs/\S+\.log")
         self.assertFalse(runner.find("docker image ls"))
+
+    def test_a_rollout_that_still_runs_or_an_unread_state_is_not_a_result(self):
+        for first in (R(0, "running\n"), R(255), R(1)):
+            with self.subTest(first=first):
+                code, runner, result = self.deploy(("rollout-state", [first, R(0, "rc 0\n")]))
+                self.assertEqual((code, result), (0, "ok"), self.err)
+                self.assertEqual(self.launches(runner), 1)
+
+    def test_the_limit_counts_tries_in_a_row(self):
+        drops = [R(255), R(0, "running\n")] * (remote.LOST_TRIES + 5)
+        code, _, result = self.deploy(("rollout-state", [*drops, R(0, "rc 0\n")]))
+        self.assertEqual((code, result), (0, "ok"), self.err)
+
+    def test_ctrl_c_after_the_end_records_the_real_result(self):
+        for state, want in (("rc 0", (0, "ok")), ("rc 3", (3, "rollout failed (exit 3)")),
+                            ("rc busy", (1, "aborted: rollout already running"))):
+            with self.subTest(state=state):
+                code, _, result = self.deploy(("rollout-launch", stops), ("rollout-stop", R(0, "ended\n")),
+                                              ("rollout-state", R(0, state + "\n")))
+                self.assertEqual((code, result), want, self.err)
+
+    def test_the_history_line_is_written_again_after_a_lost_connection(self):
+        code, runner = self.go(DEPLOY, extra=[("migrate --check", R(0)), ("grep -qxF", R(0)),
+                                              (">> deploy-history.jsonl", R(255))])
+        self.assertEqual(code, 0, self.err)
+        self.assertEqual(len(runner.find("grep -qxF")), 1)
+        self.assertNotIn("by hand", self.err)
+
+    def test_a_history_line_that_cannot_be_written_is_printed(self):
+        self.go(DEPLOY, extra=[("migrate --check", R(0)), (">> deploy-history.jsonl", R(255))])
+        self.assertRegex(self.err, r'by hand:\n\{.*"result":"ok"')
 
     def test_a_process_that_died_without_a_result_is_unknown(self):
         code, _, result = self.deploy(("rollout-state", R(0, "gone\n")))
@@ -87,8 +118,7 @@ class FlowTests(Base):
 
     def test_ctrl_c_stops_the_rollout_and_says_what_happened(self):
         for answer, text in ((R(0, "stopped\n"), "stopped."), (R(0, "running\n"), "is still running, log:"),
-                             (R(255), "is still running, log:"), (R(0, "unknown\n"), "is still running, log:"),
-                             (R(0, "ended\n"), "had already ended")):
+                             (R(255), "is still running, log:"), (R(0, "unknown\n"), "is still running, log:")):
             with self.subTest(answer=answer):
                 code, runner, result = self.deploy(("rollout-launch", stops), ("rollout-stop", answer))
                 self.assertEqual((code, result), (130, "interrupted"))
@@ -202,10 +232,12 @@ class ShellTests(unittest.TestCase):
         self.assertTrue((self.dir / "second").exists())
 
     def test_stop_ends_the_group_and_says_so(self):
-        self.start("echo up; touch up; sleep 30; touch late")
+        self.start("echo up; touch up; sleep 30")
         self.wait_for("up")
+        group = int((self.dir / "rollout-logs/r1.pid").read_text())
         self.assertEqual(self.sh(remote.stop_script("r1")).stdout.strip(), "stopped")
-        self.assertFalse((self.dir / "late").exists())
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(group, 0)
         self.assertRegex(self.state(), r"^rc \d+$")
         self.assertEqual(self.sh(remote.stop_script("r1")).stdout.strip(), "ended")
 
@@ -246,18 +278,51 @@ class ShellTests(unittest.TestCase):
         (self.dir / "rollout-logs/r1.log").touch()
         self.assertEqual(self.state(), "starting")
 
-    def test_keeps_the_newest_logs_only(self):
+    def test_stop_before_the_start_is_not_called_stopped(self):
+        (self.dir / "rollout-logs").mkdir()
+        (self.dir / "rollout-logs/r1.log").touch()
+        script = remote.stop_script("r1").replace(f"-lt {remote.START_WAIT}", "-lt 1")
+        self.assertEqual(self.sh(script).stdout.strip(), "unknown")
+
+    def test_a_pid_from_before_a_reboot_is_not_alive(self):
+        logs = self.dir / "rollout-logs"
+        logs.mkdir()
+        other = subprocess.Popen(["sleep", "30"], start_new_session=True)  # has the pid of the old rollout
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        (logs / "r1.log").touch()
+        (logs / "r1.pid").write_text(str(other.pid))
+        (logs / "r1.boot").write_text("the-boot-before\n")
+        self.assertEqual(self.state(), "gone")
+        self.assertEqual(self.sh(remote.stop_script("r1")).stdout.strip(), "unknown")
+        self.assertIsNone(other.poll())
+
+    def old_logs(self):
         logs = self.dir / "rollout-logs"
         logs.mkdir()
         for i in range(15):
             for ext in ("log", "rc"):
                 (logs / f"old{i:02}.{ext}").touch()
                 os.utime(logs / f"old{i:02}.{ext}", (1000 + i, 1000 + i))
+        return logs
+
+    def test_keeps_the_newest_logs_only(self):
+        logs = self.old_logs()
         self.sh(remote.launch_script("true", "r1"))
         kept = sorted(p.stem for p in logs.glob("*.log"))
         self.assertEqual(kept, [f"old{i:02}" for i in range(6, 15)] + ["r1"])
         self.assertFalse((logs / "old00.rc").exists())
 
+    def test_a_refused_launch_removes_no_log(self):
+        self.start("touch up; while [ ! -f go ]; do sleep 0.1; done")
+        self.wait_for("up")
+        logs = self.dir / "rollout-logs"
+        before = len(list(logs.glob("*.log")))
+        for i in range(remote.KEEP_LOGS + 2):
+            self.sh(remote.launch_script("true", f"busy{i:02}"))
+        self.assertEqual(len(list(logs.glob("*.log"))), before + remote.KEEP_LOGS + 2)
+        self.assertTrue((logs / "r1.pid").exists())
+        (self.dir / "go").touch()
 
 if __name__ == "__main__":
     unittest.main()
