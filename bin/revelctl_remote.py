@@ -38,7 +38,7 @@ b=$1
 exec 9>>"${b%/*}/lock"
 if flock -n 9; then
   cat /proc/sys/kernel/random/boot_id >"$b.boot" 2>/dev/null
-  echo $$ >"$b.pid"
+  echo $$ >"$b.tmp" && mv "$b.tmp" "$b.pid"
   ls -t "${b%/*}"/*.log | tail -n +@PRUNE@ | while read -r f; do rm -f "${f%.log}".*; done
   sh -c "$2" >>"$b.log" 2>&1 9>&-
   r=$?
@@ -175,9 +175,9 @@ def stop_rollout(run: Callable[..., Any], run_id: str) -> str:
     return word if word in ("stopped", "ended", "gone") else "running"
 
 
-def _hint(cmd: str, run_id: str, demo: bool, where: str) -> str:
-    return ("The rollout did not finish here. It may have stopped part way, or still run, and the services "
-            "can be on mixed versions. To recover:\n"
+def _hint(cmd: str, run_id: str, demo: bool, where: str, dead: bool) -> str:
+    return (f"The rollout did not finish here. It may have stopped part way{'' if dead else ', or still run'}, "
+            "and the services can be on mixed versions. To recover:\n"
             f"  1. revelctl status{' --demo' if demo else ''}\n"
             f"  2. on the host ({where}): cat {log_path(run_id)}\n"
             f"  3. on the host, check that no rollout runs: flock -n {LOG_DIR}/lock true && echo free\n"
@@ -191,6 +191,7 @@ def roll_out(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[[fl
     def say(msg: str) -> None:
         print(msg, file=sys.stderr)
 
+    dead = False  # Ctrl-C found no process and no result
     try:
         status, rc = run_rollout(run, cmd, run_id, sleep, say)
     except KeyboardInterrupt:
@@ -199,7 +200,7 @@ def roll_out(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[[fl
              "ended": f"The rollout on the host had already ended, log: {log}",
              "gone": f"The rollout on the host does not run and left no result, log: {log}",
              "running": f"The rollout on the host is still running, log: {log}"}[word])
-        status, rc = "ctrl-c", None
+        status, rc, dead = "ctrl-c", None, word == "gone"
         if word == "ended":  # it has a real result: record that one
             try:
                 status, rc = _result(read_state(run, run_id) or "")
@@ -214,5 +215,6 @@ def roll_out(run: Callable[..., Any], cmd: str, run_id: str, sleep: Callable[[fl
         return None, "aborted: rollout already running", 1
     if status == "unknown":
         say("The host gives no result for this rollout.")
-    say(_hint(cmd, run_id, demo, where))
-    return None, "unknown" if status == "unknown" else "interrupted", 130 if status == "ctrl-c" else SSH_LOST
+    say(_hint(cmd, run_id, demo, where, dead))
+    result = "unknown" if dead or status == "unknown" else "interrupted"
+    return None, result, 130 if status == "ctrl-c" else SSH_LOST

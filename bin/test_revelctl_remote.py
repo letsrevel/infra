@@ -21,7 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import revelctl_remote as remote  # noqa: E402
-from test_revelctl import Base, R, dump_ok, status_rules  # noqa: E402
+from test_revelctl import Base, R, dump_ok, ps_json, status_rules  # noqa: E402
 
 DEPLOY = ["deploy", "--be", "3.2.0", "--yes"]
 LOST = R(255)
@@ -103,6 +103,35 @@ class FlowTests(Base):
                                (">> deploy-history.jsonl", R(255))])
         self.assertIn("by hand", self.err)
 
+    def test_ctrl_c_during_the_history_write_skips_the_prune(self):
+        code, runner = self.go(DEPLOY, extra=[("migrate --check", R(0)), (">> deploy-history.jsonl", stops)])
+        self.assertEqual(code, 0, self.err)
+        self.assertIn("Check that the line is not in the file", self.err)
+        self.assertFalse(runner.find("docker image ls"))
+
+    def test_ctrl_c_while_reading_the_images_still_writes_the_history(self):
+        launched: list[int] = []
+
+        def launch(argv, fh):
+            launched.append(1)
+            return R(0)
+
+        def ps(argv, fh):
+            if launched:
+                raise KeyboardInterrupt
+            return R(0, ps_json())
+
+        code, runner, result = self.deploy(("rollout-launch", launch), ("docker compose ps", ps))
+        self.assertEqual((code, result), (0, "ok"), self.err)
+        self.assertIn("image prune skipped", self.err)
+        self.assertFalse(runner.find("docker image ls"))
+
+    def test_ctrl_c_on_a_dead_rollout_is_unknown_and_not_still_running(self):
+        code, _, result = self.deploy(("rollout-launch", stops), ("rollout-stop", R(0, "gone\n")))
+        self.assertEqual((code, result), (130, "unknown"), self.err)
+        self.assertNotIn("still run", self.err)
+        self.assertIn("only when it prints `free`", self.err)
+
     def test_ctrl_c_after_the_end_records_the_real_result(self):
         for state, want in (("rc 0", (0, "ok")), ("rc 3", (3, "rollout failed (exit 3)")),
                             ("rc busy", (1, "aborted: rollout already running"))):
@@ -135,8 +164,7 @@ class FlowTests(Base):
 
     def test_ctrl_c_stops_the_rollout_and_says_what_happened(self):
         for answer, text in ((R(0, "stopped\n"), "stopped."), (R(0, "running\n"), "is still running, log:"),
-                             (R(255), "is still running, log:"), (R(0, "unknown\n"), "is still running, log:"),
-                             (R(0, "gone\n"), "does not run and left no result")):
+                             (R(255), "is still running, log:"), (R(0, "unknown\n"), "is still running, log:")):
             with self.subTest(answer=answer):
                 code, runner, result = self.deploy(("rollout-launch", stops), ("rollout-stop", answer))
                 self.assertEqual((code, result), (130, "interrupted"))
@@ -248,6 +276,13 @@ class ShellTests(unittest.TestCase):
         self.sh(remote.launch_script("touch second", "r2"))
         self.assertEqual(self.state("r2"), "rc 0")
         self.assertTrue((self.dir / "second").exists())
+
+    def test_the_pid_file_appears_complete(self):
+        shim = self.dir / "shims/mv"
+        shim.write_text(f'#!/bin/sh\necho "$2" >>moves\nexec {shutil.which("mv")} "$@"\n')
+        shim.chmod(0o755)
+        self.sh(remote.launch_script("true", "r1"))
+        self.assertIn("rollout-logs/r1.pid", (self.dir / "moves").read_text().split())
 
     def test_stop_ends_the_group_and_says_so(self):
         self.start("echo up; touch up; sleep 30")

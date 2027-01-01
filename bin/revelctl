@@ -405,7 +405,8 @@ def check_target_migrations(ctx: Ctx, be: str) -> str:
     return "unknown"
 
 
-def write_history(ctx: Ctx, record: dict) -> None:
+def write_history(ctx: Ctx, record: dict) -> bool:
+    """False after Ctrl-C: the caller then does no more work on the host."""
     line = json.dumps(record, separators=(",", ":"))
     append = f"printf '%s\\n' {shlex.quote(line)} >> {HISTORY_FILE}"
     # Braces: without them, a failed `cd` would run the append in the wrong directory.
@@ -420,8 +421,9 @@ def write_history(ctx: Ctx, record: dict) -> None:
     except KeyboardInterrupt:
         res = Result(130)
     if res.returncode != 0:
-        print(f"Warning: could not write {HISTORY_FILE} on the host. Add this line to it by hand:\n{line}",
-              file=sys.stderr)
+        print(f"Warning: could not write {HISTORY_FILE} on the host. Check that the line is not in the file, "
+              f"then add it by hand:\n{line}", file=sys.stderr)
+    return res.returncode != 130
 
 
 def prune_images(ctx: Ctx, protected: set[str]) -> None:
@@ -533,8 +535,11 @@ def run_deploy(ctx: Ctx, args: argparse.Namespace, record: dict, before: dict, p
         return code
     if rc != 0:
         record["result"] = f"rollout failed (exit {rc})"
+    stopped = False  # Ctrl-C after the rollout: still write the history line, but no prune
     try:
         after = collect_services(ctx)
+    except KeyboardInterrupt:
+        after, stopped = {}, True
     except CtlError as exc:
         print(f"Warning: cannot read the running images after the rollout: {exc}", file=sys.stderr)
         after = {}
@@ -542,9 +547,11 @@ def run_deploy(ctx: Ctx, args: argparse.Namespace, record: dict, before: dict, p
     for key, svc in (("be_digest", "web"), ("fe_digest", "frontend")):
         if svc in after and after[svc]["digest"]:
             record[key if rc == 0 else f"running_{key}"] = after[svc]["digest"]
-    write_history(ctx, record)
+    stopped = not write_history(ctx, record) or stopped
     known = "web" in before and "web" in after and ("frontend" in before) == ("frontend" in after)
-    if rc == 0 and not known:
+    if stopped:
+        print("Stopped by Ctrl-C after the rollout: image prune skipped.", file=sys.stderr)
+    elif rc == 0 and not known:
         print("Warning: image prune skipped: the running images are unknown.", file=sys.stderr)
     elif rc == 0:
         protected = {short_id(d["image_id"]) for snap in (before, after) for s, d in snap.items()

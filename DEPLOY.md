@@ -65,9 +65,14 @@ The rollout does not depend on your connection. On the host it writes to `rollou
 - `revelctl` sends a keepalive on each `ssh` call. A dead connection ends after about 60 seconds (about 5 minutes for the backup streams). A step that prints nothing does not end it. With connection multiplexing, the values of the connection that opened first apply.
 - After a lost connection, `revelctl` connects again, shows the log from the start and waits for the end. It gives up after 20 tries in a row that do not reach the host, 15 seconds apart. It never starts the rollout a second time. Then the history line and the image prune follow as usual.
 - A second rollout does not start while one holds the lock. A `./deploy-rollout.sh` that you start by hand on the host does not take this lock.
-- Ctrl-C stops the rollout on the host (`TERM` to its processes). `revelctl` then says whether it stopped or still runs. A stopped rollout can leave the services on mixed versions.
+- Ctrl-C stops the rollout on the host (`TERM` to its processes). `revelctl` then says one of these:
+  - The rollout stopped. The services can be on mixed versions.
+  - The rollout had already ended. Its result counts.
+  - The rollout does not run and left no result. The history gets `unknown`.
+  - The rollout still runs, or `revelctl` cannot tell.
+- Ctrl-C after the rollout skips the image prune. `revelctl` still writes the history line, or prints it.
 
-When `revelctl` has no result (no connection, or the rollout ended without an exit code, for example after a host reboot), it writes `interrupted` or `unknown` to the history. Without a connection that write can fail too: `revelctl` then prints the line, so that you can add it by hand. To recover:
+When `revelctl` has no result (Ctrl-C, no connection, or the rollout ended without an exit code, for example after a host reboot), it writes `interrupted` or `unknown` to the history. Without a connection that write can fail too: `revelctl` then prints the line. Check that the file does not have the line, then add it by hand. To recover:
 
 1. Run `revelctl status [--demo]`.
 2. On the host, read `rollout-logs/<run-id>.log`.
