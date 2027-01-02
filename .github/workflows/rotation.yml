@@ -12,6 +12,7 @@ on:
       - "image-diff.sh"
       - "config-diff.sh"
       - "caddy-reload.sh"
+      - "Caddyfile*"
       - "deploy.sh"
       - "tests/**"
       - "docker-compose.yml"
@@ -26,6 +27,7 @@ on:
       - "image-diff.sh"
       - "config-diff.sh"
       - "caddy-reload.sh"
+      - "Caddyfile*"
       - "deploy.sh"
       - "tests/**"
       - "docker-compose.yml"
@@ -51,3 +53,5 @@ jobs:
         run: bash tests/test-deploy-tags.sh
       - name: What a deploy replaces (stubbed docker)
         run: bash tests/test-rollout-changes.sh
+      - name: Caddy log filter blocks match
+        run: bash tests/test-caddy-log-filter.sh
