@@ -35,9 +35,16 @@ class FakeRunner:
     def __init__(self, rules=None):
         self.calls: list[list[str]] = []
         self.rules = list(rules or [])
+        self.followed = 0
 
     def run(self, argv, *, input_file=None, stdout_file=None, check=False, stream=False):
         self.calls.append(list(argv))
+        res = self._match(argv, stdout_file)
+        if stream and res is not None:
+            self.followed = res.returncode
+        return res if res is not None else self._default(argv)
+
+    def _match(self, argv, stdout_file):
         joined = " ".join(argv)
         for sub, resp in self.rules:
             if sub in joined:
@@ -46,14 +53,25 @@ class FakeRunner:
                 if isinstance(resp, list):
                     return resp.pop(0) if len(resp) > 1 else resp[0]
                 return resp
+        return None
+
+    def _default(self, argv):
+        if "rollout-state" in argv[-1]:  # the host result: the exit code of the last followed rollout
+            return R(0, f"rc {self.followed}\n")
         return R()
 
     def remote(self):
-        """Remote command strings with the `cd <path> && ` prefix removed."""
+        """Remote command strings with the `cd <path> && ` prefix removed. The detached launch reads as
+        the rollout command that it starts; the state reads are left out."""
         out = []
         for c in self.calls:
-            if c[0] == "ssh":
-                out.append(c[2].split(" && ", 1)[1] if " && " in c[2] else c[2])
+            if c[0] != "ssh" or "rollout-state" in c[-1]:
+                continue
+            cmd = c[-1].split(" && ", 1)[1] if c[-1].startswith("cd ") else c[-1]
+            if cmd.startswith("{ : rollout-launch"):
+                line = next(ln for ln in cmd.split('\n\' rollout "$b" ')[1:])
+                cmd = shlex.split(line.split("\n")[0])[0]
+            out.append(cmd)
         return out
 
     def find(self, sub):
@@ -121,7 +139,7 @@ class Base(unittest.TestCase):
         with mock.patch.dict(os.environ, {"USER": "tester"}), contextlib.redirect_stdout(io.StringIO()) as out, \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             code = rc.main(argv, runner=runner, registry=reg, backup_root=self.tmp.name,
-                           input_fn=lambda _p: answer, is_tty=lambda: tty, which=lambda _n: which)
+                           input_fn=lambda _p: answer, is_tty=lambda: tty, which=lambda _n: which, sleep=lambda _s: None)
         self.out, self.err = out.getvalue(), err.getvalue()
         return code, runner
 
@@ -159,15 +177,16 @@ class QuotingTests(unittest.TestCase):
         hostile = "1.0'; rm -rf / #$(id) `x`"
         self.assertEqual(shlex.split(shlex.quote(hostile)), [hostile])
         argv = rc.remote_argv(rc.PROD, f"{rc.tag_env(hostile)} docker compose pull web")
-        self.assertEqual(argv[:2], ["ssh", "revel"])
-        self.assertTrue(argv[2].startswith("cd infra && "))
-        tokens = shlex.split(argv[2])
+        self.assertEqual((argv[0], argv[-2]), ("ssh", "revel"))
+        self.assertTrue(argv[-1].startswith("cd infra && "))
+        tokens = shlex.split(argv[-1])
         self.assertIn("REVEL_TAG=" + hostile, tokens)
         self.assertNotIn("rm", tokens)
 
     def test_demo_target(self):
         argv = rc.remote_argv(rc.DEMO, "true")
-        self.assertEqual(argv, ["ssh", "personal", "cd infra/revel && true"])
+        self.assertEqual(argv, ["ssh", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+                                "-o", "ConnectTimeout=15", "personal", "cd infra/revel && true"])
 
 
 class PreflightTests(Base):
@@ -186,8 +205,8 @@ class PreflightTests(Base):
         cmd = next(c for c in runner.remote() if "./deploy-rollout.sh deploy" in c)
         self.assertIn("./deploy-rollout.sh deploy 3.2.0 2.41.0", cmd)
         call = runner.find("./deploy-rollout.sh deploy")[0]
-        self.assertEqual(call[:2], ["ssh", "personal"])
-        self.assertTrue(call[2].startswith("cd infra/revel && "), call[2])
+        self.assertEqual((call[0], call[-2]), ("ssh", "personal"))
+        self.assertTrue(call[-1].startswith("cd infra/revel && "), call[-1])
 
     def test_no_tty_without_yes_exit_2(self):
         code, runner = self.go(["deploy", "--be", "3.2.0"], tty=False)
@@ -293,14 +312,6 @@ class DeployTests(Base):
         self.assertEqual(self.history_record(runner)["result"], "interrupted")
         self.assertIn("revelctl status", self.err)
         self.assertIn("./deploy-rollout.sh deploy 3.2.0 2.41.0", self.err)
-        self.assertFalse(runner.find("docker image ls"))
-
-    def test_ssh_drop_during_rollout_is_interrupted(self):
-        rules = [("migrate --check", R(0)), ("deploy-rollout", R(255))]
-        code, runner = self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules)
-        self.assertEqual(code, 255)
-        self.assertEqual(self.history_record(runner)["result"], "interrupted")
-        self.assertIn("The rollout was interrupted", self.err)
         self.assertFalse(runner.find("docker image ls"))
 
     def test_pull_failure_no_rollout(self):
@@ -450,8 +461,8 @@ class BackupGateTests(Base):
     def test_dump_command_expands_vars_inside_container(self):
         _, runner = self.deploy_pending(dump_ok)
         (call,) = runner.find("pg_dump")
-        self.assertEqual(call[:2], ["ssh", "revel"])
-        self.assertEqual(shlex.split(call[2]), ["docker", "exec", "revel_postgres", "sh", "-c",
+        self.assertEqual((call[0], call[-2]), ("ssh", "revel"))
+        self.assertEqual(shlex.split(call[-1]), ["docker", "exec", "revel_postgres", "sh", "-c",
                                                 'pg_dump -Fc --exclude-extension=postgis_tiger_geocoder '
                                                 '-N tiger -N tiger_data -U "$POSTGRES_USER" "$POSTGRES_DB"'])
 
@@ -460,7 +471,7 @@ class BackupGateTests(Base):
         # cannot be restored there.
         _, runner = self.deploy_pending(dump_ok)
         (call,) = runner.find("pg_dump")
-        inner = shlex.split(shlex.split(call[2])[-1])
+        inner = shlex.split(shlex.split(call[-1])[-1])
         self.assertIn("--exclude-extension=postgis_tiger_geocoder", inner)
         for schema in ("tiger", "tiger_data"):
             self.assertIn(["-N", schema], [inner[i:i + 2] for i in range(len(inner) - 1)])
@@ -469,7 +480,7 @@ class BackupGateTests(Base):
 class TocFallbackTests(Base):
     def run_deploy(self, local, remote, which="/usr/bin/pg_restore"):
         rules = [("migrate --check", R(1)), ("migrate --plan", R(0, "x")), ("pg_dump", dump_ok),
-                 ("ssh revel docker exec -i revel_postgres pg_restore -l", remote)]
+                 ("revel docker exec -i revel_postgres pg_restore -l", remote)]
         if which:
             rules.insert(0, ("pg_restore -l /", local))
         return self.go(["deploy", "--be", "3.2.0", "--yes"], extra=rules, which=which, reads=3)
@@ -689,7 +700,7 @@ class BackupFileTests(Base):
         code, runner = self.go(["backup", "--demo"], extra=[("pg_dump", dump_ok), ("pg_restore -l", R(0, "t"))])
         self.assertEqual(code, 0)
         self.assertEqual(len(self.dumps("demo")), 1)
-        self.assertEqual(runner.find("pg_dump")[0][1], "personal")
+        self.assertEqual(runner.find("pg_dump")[0][-2], "personal")
 
 
 class PruneTests(Base):
@@ -711,7 +722,7 @@ class PruneTests(Base):
         code, runner = self.go(["deploy", "--be", "3.2.0", "--fe", "2.41.0", "--yes"],
                                extra=[("migrate --check", R(0)), ("docker image ls", R(0, ls))])
         self.assertEqual(code, 0)
-        removed = {c[2].rsplit(" ", 1)[1] for c in runner.find("docker image rm")}
+        removed = {c[-1].rsplit(" ", 1)[1] for c in runner.find("docker image rm")}
         self.assertEqual(removed, {"e3e3e3e3e3e3", "e4e4e4e4e4e4", "f3f3f3f3f3f3"})
         self.assertNotIn("aaaaaaaaaaaa", removed)
         self.assertNotIn("cccccccccccc", removed)

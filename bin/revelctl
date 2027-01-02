@@ -18,10 +18,12 @@ import datetime as dt
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
 import sys
+import time
 import http.client
 import urllib.error
 import urllib.request
@@ -30,6 +32,7 @@ from typing import Any, Callable, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import revelctl_lib as rb  # noqa: E402  (pure helpers; needs the line above)
+import revelctl_remote as remote  # noqa: E402
 from revelctl_lib import (  # noqa: E402
     TAG_RE, CtlError, image_tag, is_rollback, parse_ps, rollback_notice, running_be, tag_version as _version)
 from revelctl_registry import BE_REPO, FE_REPO, Registry, check_registry  # noqa: E402
@@ -43,6 +46,7 @@ HISTORY_FILE = "deploy-history.jsonl"
 DUMP_CMD = ("docker exec revel_postgres sh -c 'pg_dump -Fc --exclude-extension=postgis_tiger_geocoder "
             "-N tiger -N tiger_data -U \"$POSTGRES_USER\" \"$POSTGRES_DB\"'")
 RESTORE_LIST_CMD = "docker exec -i revel_postgres pg_restore -l"
+DUMP_ALIVE_COUNT = 20  # 5 minutes: a short network stall must not cut a dump
 MIGRATE_CHECK = "docker compose run --rm --no-deps -T post_deploy python manage.py migrate --check"
 MIGRATE_PLAN = "docker compose run --rm --no-deps -T post_deploy python manage.py migrate --plan"
 ENV_GREP = "grep -E '^[[:space:]]*(export[[:space:]]+)?REVEL_(FRONTEND_)?TAG[[:space:]]*=' .env"
@@ -115,6 +119,7 @@ class Ctx:
     which: Callable[[str], Optional[str]] = shutil.which
     now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc)
     out: Any = field(default=None)
+    sleep: Callable[[float], None] = time.sleep
 
 
 # ---------------------------------------------------------------- helpers
@@ -130,7 +135,7 @@ def parse_tag(raw: str) -> str:
 
 def remote_argv(target: Target, cmd: str) -> list[str]:
     """ssh argv. `cmd` must already be quoted by the caller where it holds values."""
-    return ["ssh", target.host, f"cd {shlex.quote(target.path)} && {cmd}"]
+    return remote.ssh_argv(target.host, f"cd {shlex.quote(target.path)} && {cmd}")
 
 
 def rrun(ctx: Ctx, cmd: str, **kw: Any) -> Result:
@@ -275,7 +280,7 @@ def _toc_check(ctx: Ctx, path: str) -> Optional[str]:
         if res.returncode == 0 and res.stdout.strip():
             return None
         reason = _last_line(res.stderr)  # a local failure may be a version mismatch: try the container
-    res = ctx.runner.run(["ssh", ctx.target.host, RESTORE_LIST_CMD], input_file=path)
+    res = ctx.runner.run(remote.ssh_argv(ctx.target.host, RESTORE_LIST_CMD, DUMP_ALIVE_COUNT), input_file=path)
     if res.returncode == 0 and res.stdout.strip():
         return None
     return _last_line(res.stderr) if res.stderr.strip() or reason is None else reason
@@ -324,7 +329,7 @@ def run_backup(ctx: Ctx, be_label: str, keep: int) -> str:
         raise CtlError(f"A backup with this name already exists: {path}; wait a second and retry.")
     try:
         with os.fdopen(fd, "wb") as fh:
-            res = ctx.runner.run(["ssh", ctx.target.host, DUMP_CMD], stdout_file=fh)
+            res = ctx.runner.run(remote.ssh_argv(ctx.target.host, DUMP_CMD, DUMP_ALIVE_COUNT), stdout_file=fh)
         reason = _verify_dump(ctx, path, res.returncode)
     except BaseException:
         _remove_quiet(path)
@@ -400,11 +405,25 @@ def check_target_migrations(ctx: Ctx, be: str) -> str:
     return "unknown"
 
 
-def write_history(ctx: Ctx, record: dict) -> None:
+def write_history(ctx: Ctx, record: dict) -> bool:
+    """False after Ctrl-C: the caller then does no more work on the host."""
     line = json.dumps(record, separators=(",", ":"))
-    res = rrun(ctx, f"printf '%s\\n' {shlex.quote(line)} >> {HISTORY_FILE}")
+    append = f"printf '%s\\n' {shlex.quote(line)} >> {HISTORY_FILE}"
+    # Braces: without them, a failed `cd` would run the append in the wrong directory.
+    again = f"{{ grep -qxF {shlex.quote(line)} {HISTORY_FILE} 2>/dev/null || {append}; }}"
+    try:
+        res = rrun(ctx, append)
+        for _ in range(3):  # only after a lost connection; the line can have arrived, so look first
+            if res.returncode != remote.SSH_LOST:
+                break
+            ctx.sleep(remote.LOST_WAIT)
+            res = rrun(ctx, again)
+    except KeyboardInterrupt:
+        res = Result(130)
     if res.returncode != 0:
-        print(f"Warning: could not write {HISTORY_FILE} on the host.", file=sys.stderr)
+        print(f"Warning: could not write {HISTORY_FILE} on the host. Check that the line is not in the file, "
+              f"then add it by hand:\n{line}", file=sys.stderr)
+    return res.returncode != 130
 
 
 def prune_images(ctx: Ctx, protected: set[str]) -> None:
@@ -425,20 +444,17 @@ def prune_images(ctx: Ctx, protected: set[str]) -> None:
                 print(f"Warning: could not remove image {iid}: {first}", file=sys.stderr)
 
 
-SSH_LOST = 255  # ssh exit status when the connection fails or drops
-
-
 def rollout_cmd(be: str, fe: Optional[str], skip_post_deploy: bool = False) -> str:
     """The rollout command. A rollback skips the post-deploy tasks (REVEL_SKIP_POST_DEPLOY=1)."""
     return ("REVEL_SKIP_POST_DEPLOY=1 " if skip_post_deploy else "") + \
         f"./deploy-rollout.sh deploy {shlex.quote(be)}" + (f" {shlex.quote(fe)}" if fe else "")
 
 
-def rollout_interrupted_hint(ctx: Ctx, be: str, fe: Optional[str], skip_post_deploy: bool = False) -> str:
-    demo = " --demo" if ctx.target.name == "demo" else ""
-    return ("The rollout was interrupted. It may have stopped part way on the host. To recover:\n"
-            f"  1. revelctl status{demo}\n"
-            f"  2. on the host ({ctx.target.host}:{ctx.target.path}): {rollout_cmd(be, fe, skip_post_deploy)}")
+def roll_out(ctx: Ctx, be: str, fe: Optional[str], skip_pd: bool) -> tuple[Optional[int], str, int]:
+    """The rollout, detached on the host. See remote.roll_out for the return value."""
+    return remote.roll_out(lambda script, stream=False: rrun(ctx, script, stream=stream),
+                           rollout_cmd(be, fe, skip_pd), f"{ctx.now():%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}",
+                           ctx.sleep, demo=ctx.target.name == "demo", where=f"{ctx.target.host}:{ctx.target.path}")
 
 
 def backend_unchanged(ctx: Ctx, record: dict, before: dict, planned: tuple) -> bool:
@@ -512,19 +528,18 @@ def run_deploy(ctx: Ctx, args: argparse.Namespace, record: dict, before: dict, p
         if not backend_unchanged(ctx, record, before, planned):
             return 1
 
-    try:
-        rc = rrun(ctx, rollout_cmd(be, fe, skip_pd), stream=True).returncode
-    except KeyboardInterrupt:
-        rc = None
-    if rc is None or rc == SSH_LOST:
-        record["result"] = "interrupted"
+    rc, result, code = roll_out(ctx, be, fe, skip_pd)
+    if rc is None:
+        record["result"] = result
         write_history(ctx, record)
-        print(rollout_interrupted_hint(ctx, be, fe, skip_pd), file=sys.stderr)
-        return 130 if rc is None else rc
+        return code
     if rc != 0:
         record["result"] = f"rollout failed (exit {rc})"
+    stopped = code == 130  # Ctrl-C after the rollout: still write the history line, but no prune
     try:
         after = collect_services(ctx)
+    except KeyboardInterrupt:
+        after, stopped = {}, True
     except CtlError as exc:
         print(f"Warning: cannot read the running images after the rollout: {exc}", file=sys.stderr)
         after = {}
@@ -532,9 +547,11 @@ def run_deploy(ctx: Ctx, args: argparse.Namespace, record: dict, before: dict, p
     for key, svc in (("be_digest", "web"), ("fe_digest", "frontend")):
         if svc in after and after[svc]["digest"]:
             record[key if rc == 0 else f"running_{key}"] = after[svc]["digest"]
-    write_history(ctx, record)
+    stopped = not write_history(ctx, record) or stopped
     known = "web" in before and "web" in after and ("frontend" in before) == ("frontend" in after)
-    if rc == 0 and not known:
+    if stopped:
+        print("Stopped by Ctrl-C after the rollout: image prune skipped.", file=sys.stderr)
+    elif rc == 0 and not known:
         print("Warning: image prune skipped: the running images are unknown.", file=sys.stderr)
     elif rc == 0:
         protected = {short_id(d["image_id"]) for snap in (before, after) for s, d in snap.items()

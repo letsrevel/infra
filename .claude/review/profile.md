@@ -7,7 +7,7 @@ Docker Compose deployment of Revel (an event management and ticketing platform) 
 1. `python3 -m unittest rotation/test_rotate.py` (CI: `.github/workflows/rotation.yml`)
 2. `python3 rotation/rotate.py check` (CI: manifest drift check)
 3. `shellcheck -x deploy-rollout.sh deploy.sh tests/*.sh` (CI; needs `shellcheck` installed locally)
-3a. `python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py` (CI: `.github/workflows/revelctl.yml`)
+3a. `python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py bin/test_revelctl_remote.py` (CI: `.github/workflows/revelctl.yml`)
 3b. `bash tests/test-deploy-tags.sh` and `bash tests/test-rollout-changes.sh` (CI: `.github/workflows/rotation.yml`)
 4. `bash -n <file>` on each changed `*.sh`
 5. If `docker-compose.yml` or `.env.example` changed: `docker compose --env-file .env.example config --quiet`

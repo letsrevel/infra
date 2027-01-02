@@ -52,15 +52,34 @@ It then runs `migrate --check` for the version tag of the running `web` image in
 5. It asks `Deploy? [y/N]`. `--yes` skips the question. Without a terminal and without `--yes`, it stops.
 6. It pulls the target backend image. This does not change a running container.
 7. It runs `migrate --check` on the target image against the live database. Then it reads the running backend again. If the backend changed since the plan (for example, another deploy ran), it stops and nothing is rolled out. If migrations are pending, or if the check cannot tell, it takes a backup first (see "Backups"). It also takes a backup when the `rollback` value is not `false`: the target is older than the running backend, or the order cannot be told. An older image cannot see that the schema is ahead of it. If the backup fails, the deploy stops and nothing is rolled out. After a backup, it reads the running backend again and stops if it changed.
-8. It runs `./deploy-rollout.sh deploy <be> [<fe>]` on the host. The rollout output shows in your terminal.
-   Use a stable connection. The rollout runs over the `ssh` session. Ctrl-C or a dropped connection (ssh exit 255) can stop it part way. `revelctl` then writes a history line with the result `interrupted` and shows how to recover:
-   1. Run `revelctl status [--demo]`.
-   2. On the host, run `./deploy-rollout.sh deploy <be> [<fe>]` again.
-   See "What a deploy replaces" for the services that the script rolls.
+8. It runs `./deploy-rollout.sh deploy <be> [<fe>]` on the host, detached from the `ssh` session, and shows the output in your terminal (see "A lost connection").
 9. It adds one line to `deploy-history.jsonl` on the host.
 10. After a successful rollout, it removes old application images (see "Images kept for rollback").
 
-The exit code is the exit code of the rollout (130 after Ctrl-C).
+The exit code is the exit code of the rollout. It is 130 after Ctrl-C (when the rollout had already ended, its result counts instead), 255 when there is no result from the host, and 1 when another rollout already runs.
+
+### A lost connection
+
+The rollout does not depend on your connection. On the host it writes to `rollout-logs/<run-id>.log` in the infra directory and holds the lock `rollout-logs/lock`. The host keeps the last 10 logs (mode 600). It needs `flock` and `setsid` (util-linux).
+
+- `revelctl` sends a keepalive on each `ssh` call. A dead connection ends after about 60 seconds (about 5 minutes for the backup streams). A step that prints nothing does not end it. With connection multiplexing, the values of the connection that opened first apply.
+- After a lost connection, `revelctl` connects again, shows the log from the start and waits for the end. It gives up after 20 tries in a row that do not reach the host, 15 seconds apart. It never starts the rollout a second time. Then the history line and the image prune follow as usual.
+- A second rollout does not start while one holds the lock. A `./deploy-rollout.sh` that you start by hand on the host does not take this lock.
+- Ctrl-C stops the rollout on the host (`TERM` to its processes). `revelctl` then says one of these:
+  - The rollout stopped. The services can be on mixed versions.
+  - The rollout had already ended. Its result counts.
+  - The rollout does not run and left no result. The history gets `unknown`.
+  - The rollout still runs, or `revelctl` cannot tell.
+- Ctrl-C after the rollout skips the image prune. `revelctl` still writes the history line, or prints it.
+
+When `revelctl` has no result (Ctrl-C, no connection, or the rollout ended without an exit code, for example after a host reboot), it writes `interrupted` or `unknown` to the history. Without a connection that write can fail too: `revelctl` then prints the line. Check that the file does not have the line, then add it by hand. To recover:
+
+1. Run `revelctl status [--demo]`.
+2. On the host, read `rollout-logs/<run-id>.log`.
+3. On the host, run `flock -n rollout-logs/lock true && echo free`. Continue only when it prints `free`.
+4. On the host, run the command that `revelctl` printed: `./deploy-rollout.sh deploy <be> [<fe>]`. After a rollback it starts with `REVEL_SKIP_POST_DEPLOY=1`: keep that.
+
+See "What a deploy replaces" for the services that the script rolls.
 
 ### What a deploy replaces
 
@@ -116,7 +135,7 @@ Each deploy adds one JSON line to `deploy-history.jsonl` in the infra checkout o
 | `compat` | `ok`, `skipped` or `forced`: the result of the compatibility check (see "Compatibility ranges"). `deploy` and `rollback` lines |
 | `forced` | `true` when `--force` was used. `deploy` and `rollback` lines |
 | `restore_only`, `unknown_migrations`, `post_deploy` | only on `rollback` lines. `restore_only`: the releases with a restore-only marker that the rollback crosses (`[]` for none, `null` when the check did not run). `unknown_migrations`: how many migrations or apps in the database the target image does not know (`unknown` when the check could not read them). `post_deploy`: `skipped` or `run` (a roll forward, or a host script that cannot skip the tasks) |
-| `result` | `ok`, `rollout failed (exit N)`, `interrupted` (Ctrl-C or a dropped `ssh` connection during the rollout), `aborted: backup failed`, `aborted: backend changed` (the running backend changed since the plan), `aborted: frontend pin changed` (the `REVEL_FRONTEND_TAG` pin in `.env` changed since the compatibility check) or `aborted: recheck failed` (the second read of the running backend failed) |
+| `result` | `ok`, `rollout failed (exit N)`, `interrupted` (Ctrl-C, or no connection to read the result), `unknown` (the host has no result for the rollout), `aborted: rollout already running`, `aborted: backup failed`, `aborted: backend changed` (the running backend changed since the plan), `aborted: frontend pin changed` (the `REVEL_FRONTEND_TAG` pin in `.env` changed since the compatibility check) or `aborted: recheck failed` (the second read of the running backend failed) |
 
 `revelctl history` prints the last lines as a table.
 
@@ -244,7 +263,7 @@ To remove dangling images by hand, see `docker image prune -f` in [MAINTENANCE.m
 ## Tests
 
 ```bash
-python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
+python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py bin/test_revelctl_remote.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
 bash tests/test-deploy-tags.sh             # deploy-rollout.sh tag arguments and the post-deploy skip, with docker stubbed
 bash tests/test-rollout-changes.sh         # what a deploy replaces, the Caddy reload and the docker-rollout pin, with docker stubbed
 ```

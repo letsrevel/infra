@@ -54,7 +54,7 @@ class StatusTests(Base):
         code, runner = self.go(["status", "--demo", "--no-migrations"], extra=[("grep -E", R(0, env))])
         self.assertEqual(code, 0, self.err)
         self.assertIn("REVEL_FRONTEND_TAG=2.5.0", self.out)
-        self.assertEqual(runner.find("grep -E")[0][:2], ["ssh", "personal"])
+        self.assertEqual(runner.find("grep -E")[0][-2], "personal")
 
     def test_env_grep_no_match_is_fine(self):
         code, _ = self.go(["status", "--no-migrations"], extra=[("grep -E", R(1))])
