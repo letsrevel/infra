@@ -32,28 +32,43 @@
 		ask http://web:8000/api/tls/ask
 	}
 
-	# Redact bearer credentials from every Caddy log line (infra#55).
-	# Unsubscribe/opt-out links (`?token=`, a JWT carrying the recipient's
-	# email, valid ~10 years), password-reset / confirm-email / impersonation
-	# links (`?token=`), signed media URLs (`?sig=`) and the OAuth/OIDC login
-	# callbacks (`?code=`, replayable until redeemed) all travel in query
-	# strings. There is no `log` directive, so no access log is written, but
-	# `http.log.error` (e.g. a 502 while an upstream restarts) still dumps the
-	# full request: uri plus the Referer, which carries the page URL. Filtering
-	# the default logger scrubs them before they reach `docker logs`. The key
-	# stays visible so you can tell a token was present.
+	# Redact credentials from every Caddy log line (infra#55). There is no `log`
+	# directive, so no access log is written, but `http.log.error` (e.g. a 502
+	# while an upstream restarts) still dumps the full request: uri, headers and
+	# the Referer, which carries the page URL. Filtering the default logger
+	# scrubs them before they reach `docker logs`. The list follows the
+	# backend's trace redaction (common/observability/tracing.py).
+	# Hidden:
+	#  - query values: `token` (unsubscribe, password reset, confirm email,
+	#    impersonation links), `sig` (signed media URLs), `code` and `state`
+	#    (OAuth/OIDC callbacks), `access_token`, `ot` and `et` (org and event
+	#    invitation links) and `referral_invite` (referral invitation links);
+	#  - the whole value of `returnUrl`, `return_url`, `redirect` and `url`: they
+	#    carry a percent-encoded URL, which can hold any of these credentials;
+	#  - path segments that are a credential: invitation tokens and their ids,
+	#    referral invitation ids, webhook secrets and a guest's reservation
+	#    handle;
+	#  - the invitation and guest-hold headers, and X-Api-Key. Caddy itself
+	#    already hides Authorization and Cookie.
+	# Limits: a percent-encoded parameter NAME (`e%74=`) is not matched; our
+	# links never encode names. A field takes ONE filter: a second line for the
+	# same field silently replaces the first, so add patterns inside the block.
 	log default {
 		format filter {
-			request>uri query {
-				replace token REDACTED
-				replace sig REDACTED
-				replace code REDACTED
+			request>uri multi_regexp {
+				regexp "([?&](?:token|sig|code|state|access_token|ot|et|referral_invite|returnUrl|return_url|redirect|url)=)[^&#]*" "${1}REDACTED"
+				regexp "(/(?:claim-invitation|webhook|tokens|member-register-invites|member-invite|join/event|join/org|referral/invitations)/)[^/?#]+" "${1}REDACTED"
+				regexp "(/reservations/)[^/?#]+(/checkout-session/public)" "${1}REDACTED${2}"
 			}
-			request>headers>Referer query {
-				replace token REDACTED
-				replace sig REDACTED
-				replace code REDACTED
+			request>headers>Referer multi_regexp {
+				regexp "([?&](?:token|sig|code|state|access_token|ot|et|referral_invite|returnUrl|return_url|redirect|url)=)[^&#]*" "${1}REDACTED"
+				regexp "(/(?:claim-invitation|webhook|tokens|member-register-invites|member-invite|join/event|join/org|referral/invitations)/)[^/?#]+" "${1}REDACTED"
+				regexp "(/reservations/)[^/?#]+(/checkout-session/public)" "${1}REDACTED${2}"
 			}
+			request>headers>X-Event-Token delete
+			request>headers>X-Org-Token delete
+			request>headers>X-Guest-Hold delete
+			request>headers>X-Api-Key delete
 		}
 	}
 }

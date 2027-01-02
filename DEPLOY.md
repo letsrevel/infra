@@ -266,4 +266,5 @@ To remove dangling images by hand, see `docker image prune -f` in [MAINTENANCE.m
 python3 -m unittest bin/test_revelctl.py bin/test_revelctl_rollback.py bin/test_revelctl_compat.py bin/test_revelctl_status.py bin/test_revelctl_remote.py   # revelctl, with ssh, docker, the registry and the CHANGELOG faked
 bash tests/test-deploy-tags.sh             # deploy-rollout.sh tag arguments and the post-deploy skip, with docker stubbed
 bash tests/test-rollout-changes.sh         # what a deploy replaces, the Caddy reload and the docker-rollout pin, with docker stubbed
+bash tests/test-caddy-log-filter.sh        # the log filter is complete and the same in the three Caddyfiles
 ```
